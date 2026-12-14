@@ -1,27 +1,39 @@
 # Chat Manager
 
-Claude Code (masaüstü uygulaması, Code sekmesi) için sohbet yöneticisi. Şimdilik ilk modülü yer imleri.
+Claude Code masaüstü uygulaması (Code sekmesi) için sohbet yöneticisi eklentisi. Sohbetlerdeki önemli cevapları tek bir yerde toplar, düzenler ve yeniden kullanmanı sağlar. Minimalist bir sağ panel olarak çalışır.
 
-## Ne yapar
+## Özellikler
 
-- Bir Claude cevabına sağ tıkla, "Bu cevaba yer imi koy"u seç, ya da `/yerimi [başlık]` yaz. Aynı cevap iki kez eklenmez.
-- Sağ alt köşedeki beyaz **☰** düğmesi ya da `/chat-manager` Chat Manager'ı sağ panelde açar; tekrar basınca (ya da ✕) kapanır.
-- Panel: arama, klasörler, yıldız, not, yeniden adlandırma, taşıma, silme (onaylı).
-- Bir karta tıkla: cevabın tamamı panelde açılır. Sohbete ekle, Kopyala.
-- Dışa aktar: görünen listeyi `Belgeler\Chat Manager\` altına Markdown olarak yazar.
+**Kaydetme**
+- Bir Claude cevabına sağ tıkla ve "Bu cevaba yer imi koy"u seç. Önce metnin bir kısmını seçersen sadece o kısmı da kaydedebilirsin.
+- Ya da mesaj kutusuna `/yerimi` yaz: son Claude cevabını kaydeder. İstersen arkasına bir başlık ekle, örneğin `/yerimi Kaynakça formatı`.
+- Aynı cevap iki kez kaydedilmez.
 
-Yer imleri tüm Code oturumlarında ortaktır ve yalnızca o bilgisayarda saklanır; GitHub'a gitmez.
+**Panel**
+- Sağ alt köşedeki beyaz **☰** düğmesi ya da `/chat-manager` komutu paneli açar, tekrar basınca (ya da ✕ ile) kapanır.
+- Arama: başlıkta, metinde, notta ve klasör adında arar.
+- Klasörler: kendi klasörlerini aç, kayıtları klasörlere taşı.
+- Yıldız: yıldızlı kayıtlar listenin en üstünde durur ve ayrı bir sekmede görünür.
+- Not ekle, yeniden adlandır, sil (onay ister).
 
-Not: sağ alanın genişliğini uygulama yönetir; panel kapanınca alan geniş kalabilir. Masaüstü uygulaması eklentilerin sohbeti kaydırmasına izin vermediği için "Git" yalnızca terminalde görünür.
+**Kullanma**
+- Bir karta tıkla: cevabın tamamı panelin içinde açılır.
+- Sohbete ekle: kaydı alıntı olarak mesaj kutusuna koyar.
+- Kopyala: cevabın tamamını panoya alır.
+- Dışa aktar: görünen listeyi `Belgeler\Chat Manager\` klasörüne Markdown dosyası olarak kaydeder.
+
+Kayıtlar bilgisayardaki tüm Code sohbetlerinde ortaktır ve yalnızca o bilgisayarda saklanır, GitHub'a ya da başka bir yere gönderilmez.
 
 ## Kurulum
+
+Claude Code kurulu bir bilgisayarda:
 
 ```powershell
 claude plugin marketplace add CoffeeLattee00/chat-manager
 claude plugin install chat-manager@chat-manager
 ```
 
-Sonra açık bir oturumda `/reload-plugins` çalıştır ya da uygulamayı yeniden başlat.
+Sonra açık bir sohbette `/reload-plugins` yaz ya da uygulamayı yeniden başlat. Yeni açılan sohbetlerde Chat Manager kendiliğinden yüklenir.
 
 ## Güncelleme
 
@@ -30,9 +42,19 @@ claude plugin marketplace update chat-manager
 claude plugin update chat-manager@chat-manager
 ```
 
+## Sınırlar
+
+- Yalnızca Code sekmesinde ve terminaldeki Claude Code'da çalışır. Normal sohbet (Chat) sekmesi, web sitesi ve telefon uygulaması eklenti desteklemez.
+- Panel kapanınca uygulamanın sağ alanı geniş kalabilir; bu alanın genişliğini uygulama yönetir.
+- Masaüstü uygulaması eklentilerin sohbeti kaydırmasına izin vermediği için kayda tıklayıp sohbetteki yerine gitmek yalnızca terminalde çalışır.
+
 ## Geliştirme
 
 ```powershell
 claude plugin validate .
 claude plugin test .
 ```
+
+## Lisans
+
+MIT
