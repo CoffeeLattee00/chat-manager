@@ -362,8 +362,10 @@ async function importOldBookmarks($: Engine) {
   if (!(await $.fs.exists(dir))) {
     return
   }
+  // The first mod (yer-imi), and Chat Manager installed from elsewhere (a
+  // local folder before GitHub): each source keeps its own store file.
   const old = (await $.fs.list(dir)).filter(
-    one => one.kind === 'file' && /^yer-imi_.*\.json$/.test(one.name),
+    one => one.kind === 'file' && /^(yer-imi|chat-manager)_.*\.json$/.test(one.name),
   )
   const found: Bookmark[] = []
   const dirs: string[] = []
@@ -385,7 +387,7 @@ async function importOldBookmarks($: Engine) {
   const unique = [...new Map(found.map(one => [one.id, one])).values()]
   await mutateBookmarks($, list => [...list, ...unique])
   await mutateFolders($, list => [...new Set([...list, ...dirs])])
-  $.ui.toast(`${unique.length} eski yer imi Chat Manager'a aktarıldı.`)
+  $.ui.toast(`${unique.length} yer imi Chat Manager'a aktarıldı.`)
 }
 
 async function isPaneOpen($: Engine) {

@@ -182,13 +182,23 @@ test('bookmarks of the old yer-imi mod are imported once', async ($, on) => {
     ],
     folders: ['Ödev'],
   }
-  engine(on, { 'yer-imi_inline-47a42dce499e.json': JSON.stringify(old) })
+  // The local install's store, before the switch to GitHub.
+  const local = {
+    bookmarks: [{ ...old.bookmarks[0], id: 'local-1', title: 'Yerel yer imi', text: 'yerel metin' }],
+    folders: ['Final'],
+  }
+  engine(on, {
+    'yer-imi_inline-47a42dce499e.json': JSON.stringify(old),
+    'chat-manager_yerel-modlar-65ef945b1ee1.json': JSON.stringify(local),
+  })
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Eski yer imi/ })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'chip:Ödev' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Yerel yer imi/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'chip:Final' })).toBeDefined()
   await ui.unmount()
 })
 
