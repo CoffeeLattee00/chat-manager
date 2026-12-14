@@ -121,9 +121,9 @@ const filterLabel = (filter: string) =>
 
 const toMarkdown = (list: readonly Bookmark[], label: string, now: number) =>
   [
-    `# Yer imleri: ${label}`,
+    `# Chat Manager: ${label}`,
     '',
-    `_Dışa aktarıldı: ${dateOf(now)} · ${list.length} yer imi_`,
+    `_Dışa aktarıldı: ${dateOf(now)} · ${list.length} kayıt_`,
     '',
     ...list.flatMap(b => [
       '---',
@@ -195,7 +195,7 @@ async function mutateBookmarks($: Engine, change: (list: Bookmark[]) => Bookmark
     }
   }
 
-  throw new Error('Yer imleri kaydedilemedi, tekrar deneyin.')
+  throw new Error('Değişiklik kaydedilemedi, tekrar deneyin.')
 }
 
 async function mutateFolders($: Engine, change: (list: string[]) => string[]) {
@@ -254,8 +254,8 @@ async function add(
 // The toast for a bookmark just asked for.
 function addedText(added: { bookmark: Bookmark; isNew: boolean }) {
   return added.isNew
-    ? `Yer imi eklendi: ${added.bookmark.title}`
-    : `Bu cevap zaten yer imlerinde: ${added.bookmark.title}`
+    ? `Chat Manager'a kaydedildi: ${added.bookmark.title}`
+    : `Bu cevap zaten kayıtlı: ${added.bookmark.title}`
 }
 
 // Copies made before duplicates were refused, merged once.
@@ -265,7 +265,7 @@ async function removeDuplicates($: Engine) {
   if (dedupe(list).length < list.length) {
     const before = list.length
     const after = await mutateBookmarks($, dedupe)
-    $.ui.toast(`${before - after.length} kopya yer imi temizlendi.`)
+    $.ui.toast(`${before - after.length} kopya kayıt temizlendi.`)
   }
 }
 
@@ -330,7 +330,7 @@ async function insertIntoPrompt($: Engine, bookmark: Bookmark) {
 
 async function exportMarkdown($: Engine, list: readonly Bookmark[], label: string) {
   if (list.length === 0) {
-    $.ui.toast('Dışa aktarılacak yer imi yok.')
+    $.ui.toast('Dışa aktarılacak kayıt yok.')
 
     return
   }
@@ -387,7 +387,7 @@ async function importOldBookmarks($: Engine) {
   const unique = [...new Map(found.map(one => [one.id, one])).values()]
   await mutateBookmarks($, list => [...list, ...unique])
   await mutateFolders($, list => [...new Set([...list, ...dirs])])
-  $.ui.toast(`${unique.length} yer imi Chat Manager'a aktarıldı.`)
+  $.ui.toast(`${unique.length} kayıt Chat Manager'a aktarıldı.`)
 }
 
 async function isPaneOpen($: Engine) {
@@ -429,8 +429,8 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
-      name: 'yerimi',
-      description: 'Son Claude cevabına yer imi koy (isteğe bağlı: başlık)',
+      name: 'kaydet',
+      description: "Son Claude cevabını Chat Manager'a kaydet (isteğe bağlı: başlık)",
     })
     await $.command.register({
       name: 'chat-manager',
@@ -454,14 +454,14 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'yerimi' }, async ($, e) => {
+  on('command.run', { command: 'kaydet' }, async ($, e) => {
     const rows = await $.session.messages({ last: 40 })
     const last = Array.isArray(rows)
       ? [...rows].reverse().find(m => m.role === 'assistant' && m.text.trim())
       : undefined
 
     if (last === undefined) {
-      return { text: 'Yer imi konacak bir Claude cevabı bulunamadı.' }
+      return { text: 'Kaydedilecek bir Claude cevabı bulunamadı.' }
     }
 
     // Find the newest drawn block that belongs to that reply.
@@ -558,11 +558,11 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         <Button key="bookmark" onPress={() => save(false)}>
-          ☆ Bu cevaba yer imi koy
+          ☆ Chat Manager'a kaydet
         </Button>
         {selected !== undefined && selected.length > 0 && (
           <Button key="bookmark-selection" onPress={() => save(true)}>
-            ☆ Seçili metni yer imi olarak kaydet
+            ☆ Seçili metni Chat Manager'a kaydet
           </Button>
         )}
       </Box>
@@ -631,7 +631,7 @@ export const register: Register = on => {
             key={`note:${b.id}`}
             rows={3}
             autoFocus
-            placeholder="Bu yer imi için not…"
+            placeholder="Bu kayıt için not…"
             value={b.note}
             submitLabel="kaydet"
             onSubmit={text => patch($, b.id, { note: text.trim() }).then(close)}
@@ -666,7 +666,7 @@ export const register: Register = on => {
 
       return (
         <Box gap="sm" alignItems="center">
-          <Text size="footnote">Bu yer imi silinsin mi?</Text>
+          <Text size="footnote">Bu kayıt silinsin mi?</Text>
           <Button key={`confirm-del:${b.id}`} variant="primary" label="Sil" onPress={() => removeBookmark($, b.id)} />
           <Button key={`cancel-del:${b.id}`} plain dimColor label="Vazgeç" onPress={close} />
         </Box>
@@ -774,7 +774,7 @@ export const register: Register = on => {
               Chat Manager
             </Text>
             <Text size="caption" dimColor>
-              Yer imleri · {all.length}
+              Kayıtlar · {all.length}
             </Text>
           </Box>
           <Box gap="sm" alignItems="center">
@@ -835,13 +835,13 @@ export const register: Register = on => {
 
         {all.length === 0 && (
           <Text dimColor size="footnote">
-            Henüz yer imi yok. Bir Claude cevabına sağ tıklayıp “Bu cevaba yer
-            imi koy”u seç ya da /yerimi yaz.
+            Henüz kayıt yok. Bir Claude cevabına sağ tıklayıp “Chat Manager'a
+            kaydet”i seç ya da /kaydet yaz.
           </Text>
         )}
         {all.length > 0 && shown.length === 0 && (
           <Text dimColor size="footnote">
-            {inView.length === 0 ? `${label} içinde yer imi yok.` : 'Aramayla eşleşen yer imi yok.'}
+            {inView.length === 0 ? `${label} içinde kayıt yok.` : 'Aramayla eşleşen kayıt yok.'}
           </Text>
         )}
 

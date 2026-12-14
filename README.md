@@ -5,8 +5,8 @@ Claude Code masaüstü uygulaması (Code sekmesi) için sohbet yöneticisi eklen
 ## Özellikler
 
 **Kaydetme**
-- Bir Claude cevabına sağ tıkla ve "Bu cevaba yer imi koy"u seç. Önce metnin bir kısmını seçersen sadece o kısmı da kaydedebilirsin.
-- Ya da mesaj kutusuna `/yerimi` yaz: son Claude cevabını kaydeder. İstersen arkasına bir başlık ekle, örneğin `/yerimi Kaynakça formatı`.
+- Bir Claude cevabına sağ tıkla ve "☆ Chat Manager'a kaydet"i seç. Önce metnin bir kısmını seçersen "☆ Seçili metni Chat Manager'a kaydet" ile sadece o kısmı kaydedebilirsin.
+- Ya da mesaj kutusuna `/kaydet` yaz: son Claude cevabını kaydeder. İstersen arkasına bir başlık ekle, örneğin `/kaydet Kaynakça formatı`.
 - Aynı cevap iki kez kaydedilmez.
 
 **Panel**

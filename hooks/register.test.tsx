@@ -94,13 +94,13 @@ test('bookmark, search, folder and star in the side pane', async ($, on) => {
   }))
 
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const ran = await $.command.run(run('yerimi'))
-  expect(ran.text).toBe('Yer imi eklendi: Kaynakça formatı')
+  const ran = await $.command.run(run('kaydet'))
+  expect(ran.text).toBe("Chat Manager'a kaydedildi: Kaynakça formatı")
   // Bookmarking does not open the pane by itself.
   expect(panes).toEqual([])
   // The same answer again is not added twice.
-  expect((await $.command.run(run('yerimi'))).text).toBe(
-    'Bu cevap zaten yer imlerinde: Kaynakça formatı',
+  expect((await $.command.run(run('kaydet'))).text).toBe(
+    'Bu cevap zaten kayıtlı: Kaynakça formatı',
   )
 
   expect((await $.command.run(run('chat-manager'))).text).toBe('Chat Manager açıldı.')
@@ -115,14 +115,14 @@ test('bookmark, search, folder and star in the side pane', async ($, on) => {
 
   // Search that misses, then clears.
   await ui.input({ key: 'search', text: 'zzz', kind: 'change' })
-  expect((await ui.find({ type: 'Text', text: /eşleşen/ }))?.text).toBe('Aramayla eşleşen yer imi yok.')
+  expect((await ui.find({ type: 'Text', text: /eşleşen/ }))?.text).toBe('Aramayla eşleşen kayıt yok.')
   await ui.input({ key: 'search', text: 'apa', kind: 'change' })
   expect(await ui.find({ type: 'Text', text: /Kaynakça formatı/ })).toBeDefined()
 
   // New folder, becomes the active filter, empty.
   await ui.press({ key: 'add-folder' })
   await ui.input({ key: 'new-folder', text: 'Final' })
-  expect((await ui.find({ type: 'Text', text: /içinde yer imi yok/ }))?.text).toBe('Final içinde yer imi yok.')
+  expect((await ui.find({ type: 'Text', text: /içinde kayıt yok/ }))?.text).toBe('Final içinde kayıt yok.')
 
   // Back to all, move the bookmark into the folder.
   await ui.press({ key: 'chip:all' })
