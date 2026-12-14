@@ -1,0 +1,9 @@
+{
+  "name": "chat-manager",
+  "version": "0.3.0",
+  "description": "Claude Code için Chat Manager: önemli cevapları yer imi olarak kaydet, klasörle, ara, not ekle ve dışa aktar.",
+  "author": { "name": "CoffeeLattee00" },
+  "homepage": "https://github.com/CoffeeLattee00/chat-manager",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

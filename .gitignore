@@ -1,0 +1,4 @@
+# Types the engine writes into the mod folder; regenerated on load.
+.claude-plugin/types/
+.claude-plugin/tsconfig.json
+node_modules/

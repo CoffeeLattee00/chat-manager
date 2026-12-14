@@ -1,0 +1,5 @@
+{
+  "name": "chat-manager",
+  "owner": { "name": "CoffeeLattee00" },
+  "plugins": [{ "name": "chat-manager", "source": "./" }]
+}
