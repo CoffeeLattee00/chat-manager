@@ -59,7 +59,7 @@ const INITIAL_VIEW: View = {
   query: '',
   openId: null,
   isMore: false,
-  collapsed: [],
+  expanded: [],
   editing: null,
   linkKind: 'ilgili',
   isAddingTopic: false,
@@ -68,7 +68,7 @@ const INITIAL_VIEW: View = {
   isThinking: false,
 }
 const view = atom({ plugin: 'chat-manager', key: 'view' } as const, INITIAL_VIEW, {
-  shape: 'view-6',
+  shape: 'view-7',
 })
 const canUndo = atom({ plugin: 'chat-manager', key: 'canUndo' } as const, false, {
   shape: 'undo-1',
@@ -88,6 +88,16 @@ async function sync($: Engine) {
   await update($, canUndo, () => Array.isArray(undo))
   const titles = asTitles(await $.store.get('toc-titles'))
   await update($, tocTitles, () => titles)
+  // Which topics are open, as the person left them, in every conversation.
+  const expanded = asStrings(await $.store.get('expanded'))
+  await setView($, v => ({ ...v, expanded }))
+}
+
+// Opens or folds topics on the map, and remembers it for next time.
+async function setExpanded($: Engine, change: (ids: readonly string[]) => string[]) {
+  const ids = [...new Set(change((await readView($)).expanded))]
+  await setView($, v => ({ ...v, expanded: ids }))
+  await $.store.set('expanded', ids)
 }
 
 function asTitles(raw: unknown): Record<string, string> {
@@ -328,12 +338,10 @@ async function addTopic($: Engine, raw: string, parentId: string | null) {
     const node = await newNode($, { title, parentId })
     node.order = Math.max(0, ...childrenOf(list, parentId).map(one => one.order)) + 1
     await mutate($, all => [...all, node])
-    await setView($, v => ({
-      ...v,
-      isAddingTopic: false,
-      editing: null,
-      collapsed: v.collapsed.filter(id => id !== parentId),
-    }))
+    await setView($, v => ({ ...v, isAddingTopic: false, editing: null }))
+    if (parentId !== null) {
+      await setExpanded($, ids => [...ids, parentId])
+    }
   } else {
     await setView($, v => ({ ...v, isAddingTopic: false, editing: null }))
   }
@@ -389,8 +397,9 @@ async function focusNode($: Engine, id: string) {
     openId: id,
     isMore: false,
     editing: null,
-    collapsed: v.collapsed.filter(one => !above.has(one)),
   }))
+  // The way to it is opened on the map.
+  await setExpanded($, ids => [...ids, ...above])
   // A page starts at its top. Only a nicety: it is open whether or not the pane moves.
   await $.ui.scroll({ to: 'start', in: PANE }).catch(() => undefined)
 }
@@ -860,10 +869,7 @@ export const register: Register = on => {
     const edit = (editing: Editing) => setView($, x => ({ ...x, editing }))
     const closeEditor = () => setView($, x => ({ ...x, editing: null }))
     const toggleFold = (id: string) =>
-      setView($, x => ({
-        ...x,
-        collapsed: x.collapsed.includes(id) ? x.collapsed.filter(one => one !== id) : [...x.collapsed, id],
-      }))
+      setExpanded($, ids => (ids.includes(id) ? ids.filter(one => one !== id) : [...ids, id]))
     const fullName = (n: Node) => cut([pathOf(all, n.id), n.title].filter(Boolean).join(' › '), 70)
 
     // ----- a node's page -----
@@ -1114,7 +1120,7 @@ export const register: Register = on => {
               key={`fold:${n.id}`}
               plain
               dimColor
-              label={v.collapsed.includes(n.id) ? '▸' : '▾'}
+              label={v.expanded.includes(n.id) ? '▾' : '▸'}
               onPress={() => toggleFold(n.id)}
             />
           ) : (
@@ -1156,7 +1162,7 @@ export const register: Register = on => {
       return (
         <Box key={`node:${n.id}`} flexDirection="column">
           {row(n, false)}
-          {kids.length > 0 && !v.collapsed.includes(n.id) && (
+          {kids.length > 0 && v.expanded.includes(n.id) && (
             <Box flexDirection="column" paddingLeft="md">
               {kids.map(kid => tree(kid, next))}
             </Box>
@@ -1429,9 +1435,9 @@ export const register: Register = on => {
         </Box>
 
         <Box gap="lg" alignItems="center">
-          {tabButton('map', 'Harita')}
-          {tabButton('branches', 'Sonra dön', later.length)}
           {tabButton('toc', 'İçindekiler')}
+          {tabButton('branches', 'Sonra dön', later.length)}
+          {tabButton('map', 'Harita')}
         </Box>
 
         {v.tab === 'map' ? mapTab() : v.tab === 'branches' ? laterTab() : await tocTab()}

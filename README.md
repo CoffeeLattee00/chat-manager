@@ -6,8 +6,10 @@ Yapay zekâyla konuşurken bilgi hep yukarıdan aşağı akar. Oysa düşünce b
 
 ## Üç sekme
 
+Üstte sırasıyla İçindekiler, Sonra dön ve Harita.
+
 **Harita**
-- Yalnızca başlıklardan oluşan sade bir liste; konular ▾ ile açılıp kapanır.
+- Yalnızca başlıklardan oluşan sade bir liste. Konular kapalı başlar; ▸ ile açarsın ve nasıl bıraktıysan (bütün sohbetlerde) öyle kalır.
 - Bir başlığa tıklayınca o kaydın sayfası açılır: üstte yolu, sonra cevabın tamamı, en altta **Bağlantılar** (üst konu, alt konular, ilişkili kayıtlar). Bir bağlantıya tıklayınca o kayda geçersin; “← Harita” listeye döner.
 - Sayfada iki düğme var: **↔ Bağla** (bu kaydı başka bir kayıtla ilişkilendir: İlgili, Devamı, Örneği, Karşıt) ve **↩ Sonra döneceğim**. Gerisi (alt konu, taşı, sırala, sohbete ekle, kopyala, not, adlandır, sil) **Diğer** altında.
 - “+ Konu” ile kendi başlıklarını açarsın; arama kutusu başlıkta, metinde, soruda ve notta arar.

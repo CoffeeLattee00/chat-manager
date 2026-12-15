@@ -45,8 +45,8 @@ export type View = {
   openId: string | null
   /** The page's less used actions are shown. */
   isMore: boolean
-  /** Nodes whose children are folded away. */
-  collapsed: string[]
+  /** Topics shown open on the map; every other one starts and stays folded. */
+  expanded: string[]
   editing: Editing
   linkKind: LinkKind
   isAddingTopic: boolean

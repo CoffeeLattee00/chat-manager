@@ -556,3 +556,37 @@ test('command replies are for the screen only', async ($, on) => {
   expect((await $.command.run(run('kaydet'))).isTextDisplayOnly).toBe(true)
   expect((await $.command.run(run('chat-manager'))).isTextDisplayOnly).toBe(true)
 })
+
+test('the map starts with every topic folded, then stays as you left it', async ($, on) => {
+  const { panes } = engine(on, {
+    seed: {
+      bookmarks: [
+        node('t', { title: 'Konu', text: '' }),
+        node('c', { title: 'Alt kayıt', parentId: 't' }),
+        node('d', { title: 'Torun', parentId: 'c' }),
+      ],
+    },
+  })
+  await $.session.start(start)
+  await $.command.run(run('chat-manager'))
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab:map' })
+  expect(await ui.find({ type: 'Button', key: 'open:t' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'open:c' })).toBeUndefined()
+
+  // Opened one level; the one below stays folded.
+  await ui.press({ key: 'fold:t' })
+  expect(await ui.find({ type: 'Button', key: 'open:c' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'open:d' })).toBeUndefined()
+
+  // Closed and opened again: as it was left.
+  await $.command.run(run('chat-manager'))
+  expect(panes).toEqual([])
+  await ui.unmount()
+  await $.command.run(run('chat-manager'))
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab:map' })
+  expect(await ui.find({ type: 'Button', key: 'open:c' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'open:d' })).toBeUndefined()
+  await ui.unmount()
+})
