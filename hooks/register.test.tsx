@@ -276,6 +276,9 @@ test('save, the quiet list, a page, connect and follow a connection', async ($, 
   expect((await $.command.run(run('chat-manager'))).text).toBe('Chat Manager açıldı.')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   const answer = stored()[0] as Node
+  // It opens on the table of contents; the map is a tab away.
+  expect(await ui.find({ type: "Button", key: "q-open:1" })).toBeDefined()
+  await ui.press({ key: "tab:map" })
 
   // The list shows titles only: no actions until a page is open.
   expect(await ui.find({ type: 'Button', key: `open:${answer.id}` })).toBeDefined()

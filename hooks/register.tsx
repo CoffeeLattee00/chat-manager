@@ -55,7 +55,7 @@ const ORGANIZER = 'sonnet'
 // version stored in the session, which outlives a reload.
 const nodes = atom({ plugin: 'chat-manager', key: 'nodes' } as const, [], { shape: 'nodes-1' })
 const INITIAL_VIEW: View = {
-  tab: 'map',
+  tab: 'toc',
   query: '',
   openId: null,
   isMore: false,
@@ -68,7 +68,7 @@ const INITIAL_VIEW: View = {
   isThinking: false,
 }
 const view = atom({ plugin: 'chat-manager', key: 'view' } as const, INITIAL_VIEW, {
-  shape: 'view-7',
+  shape: 'view-8',
 })
 const canUndo = atom({ plugin: 'chat-manager', key: 'canUndo' } as const, false, {
   shape: 'undo-1',
