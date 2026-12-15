@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface as Engine, Register, RenderElement } from 'claude-code'
 
 import type { Editing, LinkKind, Node, Tab, View } from '../types'
+import type { Row } from './graph'
 import {
   LINK_KINDS,
   PLAN_SCHEMA,
@@ -33,8 +34,10 @@ import {
   shiftNode,
   textKey,
   titleOf,
+  rowsOfTranscript,
   toMarkdown,
   tocOf,
+  utf8Length,
 } from './graph'
 
 const PANE = 'chat-manager'
@@ -130,7 +133,65 @@ async function newNode($: Engine, fields: Partial<Node>): Promise<Node> {
 }
 
 // This conversation's questions and Claude's answers.
+// The transcript file read so far: it only grows, so each read takes the new
+// lines alone. Starts over on a reload, or when the file is another one.
+const transcript: { path: string; offset: number; rows: Row[] } = { path: '', offset: 0, rows: [] }
+// $.fs.read's most bytes a call.
+const CHUNK = 4 * 1024 * 1024
+
+// The engine names the file; where it cannot, it is where Claude Code keeps
+// them: ~/.claude/projects/<the folder's path, each other character a dash>/<session>.jsonl.
+async function transcriptPathOf($: Engine) {
+  try {
+    const { transcriptPath } = await $.session.info()
+    if (transcriptPath) {
+      return transcriptPath
+    }
+  } catch {
+    // An engine without session.info: the path below.
+  }
+  const folder = (await $.session.root()).replace(/[^A-Za-z0-9]/g, '-')
+  const path = `${await homeOf($)}\\.claude\\projects\\${folder}\\${await $.session.id()}.jsonl`
+
+  return (await $.fs.exists(path)) ? path : ''
+}
+
+// Every message of this conversation, from the transcript file on disk: the
+// live conversation holds only a summary of what a compaction replaced.
+// undefined where there is no file to read.
+async function transcriptRows($: Engine): Promise<Row[] | undefined> {
+  const transcriptPath = await transcriptPathOf($)
+  if (!transcriptPath) {
+    return undefined
+  }
+  const size = (await $.fs.stat(transcriptPath)).size
+  if (transcript.path !== transcriptPath || size < transcript.offset) {
+    transcript.path = transcriptPath
+    transcript.offset = 0
+    transcript.rows = []
+  }
+  while (transcript.offset < size) {
+    const chunk = await $.fs.read(transcriptPath, { offset: transcript.offset, length: CHUNK })
+    // Whole lines only: the last one may still be being written, and a read
+    // can cut a character at its end.
+    const end = chunk.lastIndexOf('\n')
+    if (end < 0) {
+      break
+    }
+    const whole = chunk.slice(0, end + 1)
+    transcript.rows.push(...rowsOfTranscript(whole))
+    transcript.offset += utf8Length(whole)
+  }
+
+  return transcript.rows
+}
+
+// This conversation's questions and Claude's answers, from its first message.
 async function questionsOf($: Engine) {
+  const fromFile = await transcriptRows($).catch(() => undefined)
+  if (fromFile !== undefined) {
+    return tocOf(fromFile)
+  }
   const rows = await $.session.messages({ last: 500 })
 
   return tocOf(Array.isArray(rows) ? rows : [])

@@ -1,7 +1,19 @@
 import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { addLink, applyPlan, asNodes, dedupe, moveNode, relationsOf, removeNode, shiftNode, tocOf } from './graph'
+import {
+  addLink,
+  applyPlan,
+  asNodes,
+  dedupe,
+  moveNode,
+  relationsOf,
+  removeNode,
+  rowsOfTranscript,
+  shiftNode,
+  tocOf,
+  utf8Length,
+} from './graph'
 import type { Node } from '../types'
 
 // The side pane on the right.
@@ -19,6 +31,9 @@ const PANE = {
   },
 } as const
 
+// Where the transcript of session sess-1 in C:\\Users\\x\\Final is kept, under the home folder.
+const TRANSCRIPT = '\\.claude\\projects\\C--Users-x-Final\\sess-1.jsonl'
+
 const CHAT = [
   { role: 'user', text: 'Kaynakça nasıl yazılır?', toolUses: [], uuid: 'u1' },
   { role: 'assistant', text: '# Kaynakça formatı\n\nAPA 7 kullan: Yazar, A. (Yıl). Başlık.', toolUses: [], uuid: 'a1' },
@@ -30,7 +45,7 @@ const CHAT = [
 // the engine's. `panes` lists the panes open, `prompt` what went to the box.
 function engine(
   on: On,
-  opts: { oldFiles?: Record<string, string>; seed?: Record<string, unknown>; plan?: unknown; draft?: string } = {},
+  opts: { oldFiles?: Record<string, string>; seed?: Record<string, unknown>; plan?: unknown; draft?: string; transcript?: string } = {},
 ) {
   const oldFiles = opts.oldFiles ?? {}
   const panes: string[] = []
@@ -60,15 +75,25 @@ function engine(
     return { value: { isDeleted: held !== undefined, version: (held?.version ?? 0) + 1 } }
   })
   on('store.keys', () => ({ value: [...mem.keys()] }))
-  on('fs.exists', () => ({ value: Object.keys(oldFiles).length > 0 }))
+  on('fs.exists', (_, e) => ({
+    value: e.path.endsWith(TRANSCRIPT) ? opts.transcript !== undefined : Object.keys(oldFiles).length > 0,
+  }))
   on('fs.list', () => ({
     value: Object.keys(oldFiles).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })),
   }))
   on('fs.read', (_, e) => {
+    if (opts.transcript !== undefined && e.path.endsWith(TRANSCRIPT)) {
+      // ASCII only, so characters and bytes count alike.
+      return { value: opts.transcript.slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? opts.transcript.length)) }
+    }
     const name = Object.keys(oldFiles).find(one => e.path.endsWith(one))
 
     return { value: name === undefined ? '' : (oldFiles[name] ?? '') }
   })
+  on('fs.stat', () => ({
+    value: { kind: 'file' as const, size: opts.transcript?.length ?? 0, mtimeMs: 0, isLink: false },
+  }))
+
   on('ui.panes', () => ({
     value: panes.map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })),
   }))
@@ -178,9 +203,33 @@ test('table of contents pairs each question with its whole answer', () => {
     { role: 'user', text: 'Soru iki' },
   ])
   expect(toc.map(q => [q.number, q.question, q.answer])).toEqual([
-    [1, 'Soru bir', 'Cevap\n\ndevamı'],
+    [1, 'Soru bir', 'devamı'],
     [2, 'Soru iki', ''],
   ])
+})
+
+test('the transcript file: every question, before and after a compaction', () => {
+  const line = (record: object) => JSON.stringify(record)
+  const text = [
+    line({ type: 'user', message: { content: 'Ilk soru' } }),
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Bakiyorum.' }, { type: 'tool_use' }] } }),
+    line({ type: 'user', message: { content: [{ type: 'tool_result' }] } }),
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Ilk cevap' }] } }),
+    line({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'alt ajan' }] } }),
+    line({ type: 'user', isMeta: true, message: { content: 'not' } }),
+    line({ type: 'api-request-blob', blob: '"type":"user"' }),
+    line({ type: 'user', isCompactSummary: true, message: { content: 'This session is being continued' } }),
+    line({ type: 'user', message: { content: '<command-name>/reload-plugins</command-name>' } }),
+    line({ type: 'user', message: { content: '[Request interrupted by user]' } }),
+    line({ type: 'user', message: { content: [{ type: 'text', text: '<pasted_content id="x">log</pasted_content id="x">\n\nbu ne?' }] } }),
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Ikinci cevap' }] } }),
+    '{"type":"user","message":{"content":"yarim satir',
+  ].join('\n')
+  expect(tocOf(rowsOfTranscript(text)).map(q => [q.question, q.answer])).toEqual([
+    ['Ilk soru', 'Ilk cevap'],
+    ['[yapıştırılan metin]\n\nbu ne?', 'Ikinci cevap'],
+  ])
+  expect(utf8Length('aç😀')).toBe(1 + 2 + 4)
 })
 
 test("Claude's plan: topics, new nodes from questions, links, branches", () => {
@@ -320,6 +369,24 @@ test('come back later: /sonra, the list, going back keeps the draft, done', asyn
   await ui.press({ key: `done:${later.id}` })
   expect(stored()[0]?.branch).toBe('done')
   expect(await ui.find({ type: 'Text', text: /1 konuya dönüldü/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('table of contents reads the whole transcript, not the compacted conversation', async ($, on) => {
+  const transcript = `${[
+    JSON.stringify({ type: 'user', message: { content: 'Eski soru' } }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Eski cevap' }] } }),
+    JSON.stringify({ type: 'user', isCompactSummary: true, message: { content: 'This session is being continued' } }),
+    JSON.stringify({ type: 'user', message: { content: 'Yeni soru' } }),
+  ].join('\n')}\n`
+  engine(on, { transcript })
+  await $.session.start(start)
+  await $.command.run(run('chat-manager'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab:toc' })
+  expect(await ui.find({ type: 'Text', text: /^Eski soru$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Yeni soru$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /This session/ })).toBeUndefined()
   await ui.unmount()
 })
 

@@ -338,29 +338,117 @@ export type Question = {
   answer: string
 }
 
-type Row = { role: 'user' | 'assistant'; text: string; toolResults?: readonly unknown[] }
+export type Row = { role: 'user' | 'assistant'; text: string; toolResults?: readonly unknown[] }
 
-/** A row the person typed, not a tool's result or a framed notice. */
-const isAsked = (row: Row) =>
-  row.role === 'user' &&
-  row.text.trim().length > 0 &&
-  (row.toolResults?.length ?? 0) === 0 &&
-  !row.text.trimStart().startsWith('<')
+/** What the person typed, without what the app wraps around it. */
+const tidy = (text: string) =>
+  text
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+    .replace(/<pasted_content[^>]*>[\s\S]*?<\/pasted_content[^>]*>/g, '[yapıştırılan metin]')
+    .replace(/^\[Image[^\]\n]*\]\s*$/gm, '')
+    .trim()
 
-/** The conversation's questions, each with Claude's whole answer to it. */
+const hasResults = (row: Row) => (row.toolResults?.length ?? 0) > 0
+
+/** A row the person typed: not a tool's result, a command or a notice. */
+const isAsked = (row: Row) => {
+  if (row.role !== 'user' || hasResults(row)) {
+    return false
+  }
+  const text = tidy(row.text)
+
+  return text.length > 0 && !text.startsWith('<') && !/^\[Request interrupted/.test(text)
+}
+
+/**
+ * The conversation's questions, each with Claude's answer: what Claude wrote
+ * after its last tool call of that turn (the reply itself), or all it wrote
+ * when it ended on a tool call.
+ */
 export const tocOf = (rows: readonly Row[]): Question[] => {
-  const found: Question[] = []
+  const found: { question: string; all: string[]; tail: string[] }[] = []
 
   for (const row of rows) {
+    const last = found[found.length - 1]
     if (isAsked(row)) {
-      found.push({ number: found.length + 1, question: row.text.trim(), answer: '' })
-    } else if (row.role === 'assistant' && row.text.trim() && found.length > 0) {
-      const last = found[found.length - 1] as Question
-      last.answer = last.answer ? `${last.answer}\n\n${row.text.trim()}` : row.text.trim()
+      found.push({ question: tidy(row.text), all: [], tail: [] })
+    } else if (last !== undefined && row.role === 'user' && hasResults(row)) {
+      last.tail = []
+    } else if (last !== undefined && row.role === 'assistant' && row.text.trim()) {
+      last.all.push(row.text.trim())
+      last.tail.push(row.text.trim())
     }
   }
 
-  return found
+  return found.map((one, i) => ({
+    number: i + 1,
+    question: one.question,
+    answer: (one.tail.length > 0 ? one.tail : one.all).join('\n\n'),
+  }))
+}
+
+/**
+ * The rows of a transcript file's whole lines (JSON, one per line): what the
+ * person and Claude wrote in the main conversation, with every message from
+ * before a compaction; no summaries, subagents or the engine's own notes.
+ */
+export const rowsOfTranscript = (text: string): Row[] => {
+  const rows: Row[] = []
+
+  for (const line of text.split('\n')) {
+    // Most lines are the engine's bookkeeping; only these two are parsed.
+    if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) {
+      continue
+    }
+    let record: Record<string, unknown>
+    try {
+      record = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      continue
+    }
+    const isSkipped =
+      record.isSidechain === true ||
+      record.isMeta === true ||
+      record.isCompactSummary === true ||
+      record.isVisibleInTranscriptOnly === true
+    if ((record.type !== 'user' && record.type !== 'assistant') || isSkipped) {
+      continue
+    }
+    const content = (record.message as { content?: unknown } | undefined)?.content
+    const blocks: { type?: unknown; text?: unknown }[] =
+      typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
+    const text = blocks
+      .filter(block => block?.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text as string)
+      .join('\n\n')
+    if (record.type === 'user') {
+      rows.push({ role: 'user', text, toolResults: blocks.filter(block => block?.type === 'tool_result') })
+    } else {
+      rows.push({ role: 'assistant', text })
+    }
+  }
+
+  return rows
+}
+
+/** A string's length in UTF-8 bytes, as a file counts it. */
+export const utf8Length = (text: string) => {
+  let bytes = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4
+      i += 1
+    } else {
+      bytes += 3
+    }
+  }
+
+  return bytes
 }
 
 // ---------- export ----------
