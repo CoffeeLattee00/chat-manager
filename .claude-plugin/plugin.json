@@ -1,7 +1,7 @@
 {
   "name": "chat-manager",
-  "version": "0.4.0",
-  "description": "Claude Code için Chat Manager: önemli cevapları kaydet, klasörle, ara, not ekle ve dışa aktar.",
+  "version": "0.5.0",
+  "description": "Claude Code için Chat Manager: sohbetin yanında bir bilgi haritası. Konular, ilişkiler, açık dallar, içindekiler ve Claude ile otomatik düzenleme.",
   "author": { "name": "CoffeeLattee00" },
   "homepage": "https://github.com/CoffeeLattee00/chat-manager",
   "license": "MIT",

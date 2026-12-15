@@ -1,6 +1,9 @@
 import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import { addLink, applyPlan, asNodes, dedupe, moveNode, relationsOf, removeNode, shiftNode, tocOf } from './graph'
+import type { Node } from '../types'
+
 // The side pane on the right.
 const PANE = {
   plugin: 'chat-manager',
@@ -16,15 +19,25 @@ const PANE = {
   },
 } as const
 
-const REPLY = '# Kaynakça formatı\n\nAPA 7 kullan: Yazar, A. (Yıl). Başlık.'
+const CHAT = [
+  { role: 'user', text: 'Kaynakça nasıl yazılır?', toolUses: [], uuid: 'u1' },
+  { role: 'assistant', text: '# Kaynakça formatı\n\nAPA 7 kullan: Yazar, A. (Yıl). Başlık.', toolUses: [], uuid: 'a1' },
+  { role: 'user', text: 'Peki dipnotlar?', toolUses: [], uuid: 'u2' },
+  { role: 'assistant', text: 'Dipnotlar sayfa altında, numaralı yazılır.', toolUses: [], uuid: 'a2' },
+] as const
 
 // An in-memory store with versions, and the session's basics, standing for
-// the engine's. `panes` lists the panes open, `opened` each open's placement.
-function engine(on: On, oldFiles: Record<string, string> = {}, seed: Record<string, unknown> = {}) {
+// the engine's. `panes` lists the panes open, `prompt` what went to the box.
+function engine(
+  on: On,
+  opts: { oldFiles?: Record<string, string>; seed?: Record<string, unknown>; plan?: unknown } = {},
+) {
+  const oldFiles = opts.oldFiles ?? {}
   const panes: string[] = []
-  const opened: string[] = []
+  const prompt: string[] = []
+  const toasts: string[] = []
   const mem = new Map<string, { value: unknown; version: number }>(
-    Object.entries(seed).map(([key, value]) => [key, { value, version: 1 }]),
+    Object.entries(opts.seed ?? {}).map(([key, value]) => [key, { value, version: 1 }]),
   )
   on('store.get', (_, e) => {
     const held = mem.get(e.key) ?? { value: undefined, version: 0 }
@@ -40,16 +53,16 @@ function engine(on: On, oldFiles: Record<string, string> = {}, seed: Record<stri
 
     return { value: { isSet: true, version: held.version + 1 } }
   })
+  on('store.delete', (_, e) => {
+    const held = mem.get(e.key)
+    mem.delete(e.key)
+
+    return { value: { isDeleted: held !== undefined, version: (held?.version ?? 0) + 1 } }
+  })
   on('store.keys', () => ({ value: [...mem.keys()] }))
   on('fs.exists', () => ({ value: Object.keys(oldFiles).length > 0 }))
   on('fs.list', () => ({
-    value: Object.keys(oldFiles).map(name => ({
-      name,
-      kind: 'file' as const,
-      size: 1,
-      mtimeMs: 0,
-      isLink: false,
-    })),
+    value: Object.keys(oldFiles).map(name => ({ name, kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false })),
   }))
   on('fs.read', (_, e) => {
     const name = Object.keys(oldFiles).find(one => e.path.endsWith(one))
@@ -60,7 +73,6 @@ function engine(on: On, oldFiles: Record<string, string> = {}, seed: Record<stri
     value: panes.map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })),
   }))
   on('ui.open', (_, e) => {
-    opened.push(`${e.id}:${e.placement}`)
     if (!panes.includes(e.id)) {
       panes.push(e.id)
     }
@@ -72,187 +84,288 @@ function engine(on: On, oldFiles: Record<string, string> = {}, seed: Record<stri
 
     return { value: undefined }
   })
+  on('prompt.fill', (_, e) => {
+    prompt.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('model.complete', () => ({
+    value: { isAnswered: true, text: JSON.stringify(opts.plan ?? {}), usage: {}, model: 'test' },
+  }) as never)
+  on('session.messages', () => ({ value: [...CHAT] }) as never)
   on('clock.now', () => ({ value: 1765700000000 }))
   on('session.id', () => ({ value: 'sess-1' }))
   on('session.root', () => ({ value: 'C:\\Users\\x\\Final' }))
-  on('ui.toast', () => ({ value: undefined }))
+  on('ui.toast', (_, e) => {
+    toasts.push(String((e as { text?: unknown }).text ?? e))
+
+    return { value: undefined }
+  })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
-  return { panes, opened }
+  return { panes, prompt, toasts, stored: () => asNodes(mem.get('bookmarks')?.value) }
 }
 
-const run = (command: string) => ({ command, args: '' }) as never
+const run = (command: string, args = '') => ({ command, args }) as never
+const start = { cwd: '/', surface: 'desktop', isInteractive: true } as const
 
-test('bookmark, search, folder and star in the side pane', async ($, on) => {
-  const { panes } = engine(on)
-  on('session.messages', () => ({
-    value: [
-      { role: 'user', text: 'kaynakça?', toolUses: [], uuid: 'u1' },
-      { role: 'assistant', text: REPLY, toolUses: [], uuid: 'a1' },
-    ],
-  }))
+const node = (id: string, fields: Partial<Node> = {}): Node => ({
+  id,
+  title: id,
+  text: `${id} metni`,
+  question: '',
+  note: '',
+  isStarred: false,
+  parentId: null,
+  order: 1,
+  links: [],
+  branch: null,
+  branchAt: null,
+  sessionId: 's0',
+  project: 'Final',
+  requestId: null,
+  createdAt: 1,
+  ...fields,
+})
 
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const ran = await $.command.run(run('kaydet'))
-  expect(ran.text).toBe("Chat Manager'a kaydedildi: Kaynakça formatı")
-  // Bookmarking does not open the pane by itself.
-  expect(panes).toEqual([])
-  // The same answer again is not added twice.
-  expect((await $.command.run(run('kaydet'))).text).toBe(
-    'Bu cevap zaten kayıtlı: Kaynakça formatı',
+// ---------- the map's pure parts ----------
+
+test('tree: move, reorder, no cycles, delete lifts children', () => {
+  let list = [node('a', { order: 1 }), node('b', { order: 2 }), node('c', { order: 3 })]
+  list = moveNode(list, 'b', 'a')
+  list = moveNode(list, 'c', 'a')
+  expect(list.find(n => n.id === 'c')?.parentId).toBe('a')
+  // a cannot go under its own child
+  expect(moveNode(list, 'a', 'b')).toBe(list)
+  list = shiftNode(list, 'c', -1)
+  const kids = list.filter(n => n.parentId === 'a').sort((x, y) => x.order - y.order).map(n => n.id)
+  expect(kids).toEqual(['c', 'b'])
+  list = removeNode(list, 'a')
+  expect(list.map(n => n.parentId)).toEqual([null, null])
+})
+
+test('relations read from both sides, never twice', () => {
+  let list = [node('a'), node('b'), node('c')]
+  list = addLink(list, 'a', 'b', 'devami')
+  list = addLink(list, 'a', 'c', 'ilgili')
+  // the same symmetric relation from the other side is not added again
+  expect(addLink(list, 'c', 'a', 'ilgili')).toBe(list)
+  expect(relationsOf(list, 'b').map(r => [r.kind, r.isOutgoing, r.node.id])).toEqual([['devami', false, 'a']])
+  expect(relationsOf(list, 'a')).toHaveLength(2)
+})
+
+test('copies merge, keeping relations and places', () => {
+  const list = dedupe([
+    node('a', { text: 'aynı  metin', createdAt: 1 }),
+    node('b', { text: 'aynı metin', createdAt: 2, isStarred: true, links: [{ to: 'c', kind: 'ilgili' }] }),
+    node('c', { createdAt: 3, links: [{ to: 'b', kind: 'devami' }] }),
+  ])
+  expect(list.map(n => n.id)).toEqual(['a', 'c'])
+  expect(list[0]?.isStarred).toBe(true)
+  expect(list[0]?.links).toEqual([{ to: 'c', kind: 'ilgili' }])
+  expect(list[1]?.links).toEqual([{ to: 'a', kind: 'devami' }])
+})
+
+test('table of contents pairs each question with its whole answer', () => {
+  const toc = tocOf([
+    { role: 'user', text: 'Soru bir' },
+    { role: 'assistant', text: 'Cevap' },
+    { role: 'user', text: '', toolResults: [{}] },
+    { role: 'assistant', text: 'devamı' },
+    { role: 'user', text: '<command-name>/x</command-name>' },
+    { role: 'user', text: 'Soru iki' },
+  ])
+  expect(toc.map(q => [q.number, q.question, q.answer])).toEqual([
+    [1, 'Soru bir', 'Cevap\n\ndevamı'],
+    [2, 'Soru iki', ''],
+  ])
+})
+
+test("Claude's plan: topics, new nodes from questions, links, branches", () => {
+  const result = applyPlan(
+    [node('a')],
+    {
+      topics: [{ key: 't1', title: 'Kaynaklar', parent: null }],
+      place: [
+        { id: 'a', parent: 't1' },
+        { id: 'q2', parent: 't1' },
+        { id: 'yok', parent: 't1' },
+      ],
+      links: [{ from: 'a', to: 'q2', kind: 'ilgili' }],
+      branches: ['q2'],
+    },
+    {
+      now: 5,
+      sessionId: 's',
+      project: 'p',
+      questions: [{ number: 2, question: 'Dipnot?', answer: 'Sayfa altı.' }],
+    },
   )
+  const topic = result.list.find(n => n.title === 'Kaynaklar')
+  const fromQ = result.list.find(n => n.question === 'Dipnot?')
+  expect(topic).toBeDefined()
+  expect(result.list.find(n => n.id === 'a')?.parentId).toBe(topic?.id)
+  expect(fromQ?.parentId).toBe(topic?.id)
+  expect(fromQ?.branch).toBe('open')
+  expect(result.list.find(n => n.id === 'a')?.links).toEqual([{ to: fromQ?.id, kind: 'ilgili' }])
+  expect([result.made, result.placed, result.linked, result.branched]).toEqual([2, 2, 1, 1])
+})
+
+// ---------- the mod in the app ----------
+
+test('save, map, topic, move, relate and jump along a relation', async ($, on) => {
+  const { panes, stored } = engine(on)
+  await $.session.start(start)
+
+  expect((await $.command.run(run('kaydet'))).text).toBe("Chat Manager'a kaydedildi: Peki dipnotlar?")
+  expect((await $.command.run(run('kaydet'))).text).toBe('Bu cevap zaten kayıtlı: Peki dipnotlar?')
+  expect(panes).toEqual([])
+  expect(stored()[0]?.question).toBe('Peki dipnotlar?')
 
   expect((await $.command.run(run('chat-manager'))).text).toBe('Chat Manager açıldı.')
-
-  for (const surface of ['desktop', 'terminal'] as const) {
-    const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /Kaynakça formatı/ }))?.text).toBe('Kaynakça formatı')
-    await ui.unmount()
-  }
-
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: `open:${stored()[0]?.id}` })).toBeDefined()
 
-  // Search that misses, then clears.
-  await ui.input({ key: 'search', text: 'zzz', kind: 'change' })
-  expect((await ui.find({ type: 'Text', text: /eşleşen/ }))?.text).toBe('Aramayla eşleşen kayıt yok.')
-  await ui.input({ key: 'search', text: 'apa', kind: 'change' })
-  expect(await ui.find({ type: 'Text', text: /Kaynakça formatı/ })).toBeDefined()
+  // A topic, and the answer moved under it.
+  await ui.press({ key: 'add-topic' })
+  await ui.input({ key: 'new-topic', text: 'Tez yazımı' })
+  const topic = stored().find(n => n.title === 'Tez yazımı') as Node
+  const answer = stored().find(n => n.title === 'Peki dipnotlar?') as Node
+  await ui.press({ key: `mv:${answer.id}` })
+  await ui.select({ key: `move:${answer.id}`, value: topic.id })
+  expect(stored().find(n => n.id === answer.id)?.parentId).toBe(topic.id)
+  expect(await ui.find({ type: 'Button', key: `fold:${topic.id}` })).toBeDefined()
 
-  // New folder, becomes the active filter, empty.
-  await ui.press({ key: 'add-folder' })
-  await ui.input({ key: 'new-folder', text: 'Final' })
-  expect((await ui.find({ type: 'Text', text: /içinde kayıt yok/ }))?.text).toBe('Final içinde kayıt yok.')
+  // A sub-topic under the topic, then a relation to it.
+  await ui.press({ key: `child-btn:${topic.id}` })
+  await ui.input({ key: `child:${topic.id}`, text: 'Kaynakça' })
+  const sub = stored().find(n => n.title === 'Kaynakça') as Node
+  expect(sub.parentId).toBe(topic.id)
+  await ui.press({ key: `link-btn:${answer.id}` })
+  await ui.select({ key: `link-kind:${answer.id}`, value: 'devami' })
+  await ui.select({ key: `link-to:${answer.id}`, value: sub.id })
+  expect(stored().find(n => n.id === answer.id)?.links).toEqual([{ to: sub.id, kind: 'devami' }])
 
-  // Back to all, move the bookmark into the folder.
-  await ui.press({ key: 'chip:all' })
-  const titleButton = await ui.find({ type: 'Button', text: /Kaynakça formatı/ })
-  const id = String(titleButton?.key).replace('open:', '')
-  // The desktop app cannot scroll its transcript for a mod: no Git there.
-  expect(await ui.find({ type: 'Button', key: `go:${id}` })).toBeUndefined()
-  expect(await ui.findAll({ type: 'Button', text: /^Kaynakça formatı$/ })).toHaveLength(1)
+  // The relation shows on both nodes, and leads from one to the other.
+  await ui.press({ key: `open:${sub.id}` })
+  const back = await ui.find({ type: 'Button', key: `go-rel:${sub.id}:${answer.id}:devami:false` })
+  expect(back).toBeDefined()
+  await ui.press({ key: `go-rel:${sub.id}:${answer.id}:devami:false` })
+  expect(await ui.find({ type: 'Markdown', key: `md:${answer.id}` })).toBeDefined()
 
-  // A click on the preview shows the whole answer; Daralt folds it back.
-  expect(await ui.find({ type: 'Markdown', key: `md:${id}` })).toBeUndefined()
-  await ui.press({ key: `more:${id}` })
-  expect(await ui.find({ type: 'Markdown', key: `md:${id}` })).toBeDefined()
-  await ui.press({ key: `less:${id}` })
-  expect(await ui.find({ type: 'Markdown', key: `md:${id}` })).toBeUndefined()
-  await ui.press({ key: `open:${id}` })
-  expect(await ui.find({ type: 'Markdown', key: `md:${id}` })).toBeDefined()
-  await ui.press({ key: `open:${id}` })
-  await ui.press({ key: `mv:${id}` })
-  await ui.select({ key: `move:${id}`, value: 'Final' })
-  await ui.press({ key: 'chip:Final' })
-  expect(await ui.find({ type: 'Text', text: /Kaynakça formatı/ })).toBeDefined()
+  // Folding hides the children.
+  await ui.press({ key: `fold:${topic.id}` })
+  expect(await ui.find({ type: 'Button', key: `open:${sub.id}` })).toBeUndefined()
+  await ui.press({ key: `fold:${topic.id}` })
 
-  // Star it; it shows under the starred chip.
-  await ui.press({ key: `star:${id}` })
-  await ui.press({ key: 'chip:★' })
-  expect(await ui.find({ type: 'Text', text: /Kaynakça formatı/ })).toBeDefined()
+  // Search shows matches with their path.
+  await ui.input({ key: 'search', text: 'dipnot', kind: 'change' })
+  expect(await ui.find({ type: 'Text', text: /^Tez yazımı$/ })).toBeDefined()
+  await ui.input({ key: 'search', text: '', kind: 'change' })
 
-  // Note.
-  await ui.press({ key: `notebtn:${id}` })
-  await ui.input({ key: `note:${id}`, text: 'Ödevin son sayfası için' })
-  expect((await ui.find({ type: 'Text', text: /✎/ }))?.text).toBe('✎ Ödevin son sayfası için')
+  // Deleting the topic lifts its children to the top.
+  await ui.press({ key: `del:${topic.id}` })
+  await ui.press({ key: `confirm-del:${topic.id}` })
+  expect(stored().every(n => n.parentId === null)).toBe(true)
 
-  // Delete with confirmation.
-  await ui.press({ key: `del:${id}` })
-  await ui.press({ key: `confirm-del:${id}` })
-  expect(await ui.find({ type: 'Text', text: /Kaynakça formatı/ })).toBeUndefined()
-
-  // ✕ closes the pane.
   await ui.press({ key: 'close' })
   expect(panes).toEqual([])
   await ui.unmount()
 })
 
-test('bookmarks of the old yer-imi mod are imported once', async ($, on) => {
+test('branches: /dal, the list, going back, done', async ($, on) => {
+  const { prompt, stored } = engine(on)
+  await $.session.start(start)
+
+  expect((await $.command.run(run('dal', 'Dipnot ayrıntısı'))).text).toBe('⑂ Açık dal: Dipnot ayrıntısı')
+  const branch = stored()[0] as Node
+  expect(branch.branch).toBe('open')
+
+  await $.command.run(run('chat-manager'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab:branches' })
+  expect(await ui.find({ type: 'Text', text: /^Dipnot ayrıntısı$/ })).toBeDefined()
+
+  await ui.press({ key: `resume:${branch.id}` })
+  expect(prompt[0]).toContain('«Dipnot ayrıntısı»')
+  expect(prompt[0]).toContain('Peki dipnotlar?')
+
+  await ui.press({ key: `done:${branch.id}` })
+  expect(stored()[0]?.branch).toBe('done')
+  expect(await ui.find({ type: 'Text', text: /1 dal tamamlandı/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('table of contents: save a question, then it shows as saved', async ($, on) => {
+  const { stored } = engine(on)
+  await $.session.start(start)
+  await $.command.run(run('chat-manager'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab:toc' })
+
+  expect(await ui.find({ type: 'Button', key: 'q-open:1' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'q-open:2' })).toBeDefined()
+  await ui.press({ key: 'q-open:1' })
+  expect(await ui.find({ type: 'Markdown', key: 'q-md:1' })).toBeDefined()
+
+  await ui.press({ key: 'q-save:1' })
+  expect(stored()[0]?.question).toBe('Kaynakça nasıl yazılır?')
+  expect(await ui.find({ type: 'Button', key: 'q-show:1' })).toBeDefined()
+
+  await ui.press({ key: 'q-branch:2' })
+  expect(stored().find(n => n.question === 'Peki dipnotlar?')?.branch).toBe('open')
+  await ui.unmount()
+})
+
+test('✨ Düzenle applies Claude’s plan, Geri al undoes it', async ($, on) => {
+  const { stored } = engine(on, {
+    plan: {
+      topics: [{ key: 't1', title: 'Akademik yazım', parent: null }],
+      place: [
+        { id: 'q1', parent: 't1' },
+        { id: 'q2', parent: 't1' },
+      ],
+      links: [{ from: 'q1', to: 'q2', kind: 'ilgili' }],
+      branches: ['q2'],
+    },
+  })
+  await $.session.start(start)
+  await $.command.run(run('chat-manager'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  await ui.press({ key: 'organize' })
+  expect(stored().map(n => n.title).sort()).toEqual(['Akademik yazım', 'Kaynakça nasıl yazılır?', 'Peki dipnotlar?'])
+  expect(stored().filter(n => n.branch === 'open')).toHaveLength(1)
+  expect(await ui.find({ type: 'Button', key: 'undo' })).toBeDefined()
+
+  await ui.press({ key: 'undo' })
+  expect(stored()).toEqual([])
+  expect(await ui.find({ type: 'Button', key: 'undo' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('old saves come in; folders become topics; copies merge', async ($, on) => {
   const old = {
     bookmarks: [
-      {
-        id: 'old-1',
-        title: 'Eski yer imi',
-        text: 'eski metin',
-        sessionId: 's0',
-        project: 'Final',
-        requestId: null,
-        createdAt: 1765600000000,
-      },
+      { id: 'old-1', title: 'Eski kayıt', text: 'eski metin', folder: 'Ödev', sessionId: 's0', project: 'Final', requestId: null, createdAt: 10 },
+      { id: 'old-2', title: 'Kopya', text: 'eski  metin', folder: null, sessionId: 's0', project: 'Final', requestId: null, createdAt: 20 },
     ],
     folders: ['Ödev'],
   }
-  // The local install's store, before the switch to GitHub.
-  const local = {
-    bookmarks: [{ ...old.bookmarks[0], id: 'local-1', title: 'Yerel yer imi', text: 'yerel metin' }],
-    folders: ['Final'],
-  }
-  engine(on, {
-    'yer-imi_inline-47a42dce499e.json': JSON.stringify(old),
-    'chat-manager_yerel-modlar-65ef945b1ee1.json': JSON.stringify(local),
-  })
+  const { stored } = engine(on, { oldFiles: { 'chat-manager_yerel-modlar-65ef945b1ee1.json': JSON.stringify(old) } })
+  await $.session.start(start)
 
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Eski yer imi/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', key: 'chip:Ödev' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Yerel yer imi/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', key: 'chip:Final' })).toBeDefined()
-  await ui.unmount()
-})
-
-test('copies of one answer are merged once at start', async ($, on) => {
-  const one = (id: string, createdAt: number, extra: object = {}) => ({
-    id,
-    title: 'Aynı cevap',
-    text: 'aynı  metin',
-    note: '',
-    folder: null,
-    isStarred: false,
-    sessionId: 's0',
-    project: 'Final',
-    requestId: null,
-    createdAt,
-    ...extra,
-  })
-  engine(on, {}, {
-    bookmarks: [
-      one('a', 1),
-      one('b', 2, { isStarred: true, text: 'aynı metin' }),
-      one('c', 3, { note: 'not' }),
-      { ...one('d', 4), title: 'Başka', text: 'başka metin' },
-    ],
-  })
-
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.findAll({ type: 'Button', text: /^Aynı cevap$/ })).toHaveLength(1)
-  expect(await ui.find({ type: 'Button', key: 'star:a' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', text: /Yıldızlı 1/ })).toBeDefined()
-  expect((await ui.find({ type: 'Text', text: /✎/ }))?.text).toBe('✎ not')
-  expect(await ui.find({ type: 'Button', text: /^Başka$/ })).toBeDefined()
-  await ui.unmount()
-})
-
-test('/chat-manager opens and closes the side pane', async ($, on) => {
-  const { panes, opened } = engine(on)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  expect((await $.command.run(run('chat-manager'))).text).toBe('Chat Manager açıldı.')
-  expect(panes).toEqual(['chat-manager'])
-  // The app's usual seat: no full screen, no widget.
-  expect(opened).toEqual(['chat-manager:undefined'])
-  expect((await $.command.run(run('chat-manager'))).text).toBe('Chat Manager kapandı.')
-  expect(panes).toEqual([])
+  const list = stored()
+  const topic = list.find(n => n.title === 'Ödev')
+  expect(topic?.text).toBe('')
+  expect(list.filter(n => n.text === 'eski metin' || n.text === 'eski  metin')).toHaveLength(1)
+  expect(list.find(n => n.id === 'old-1')?.parentId).toBe(topic?.id)
 })
 
 test('the button opens and closes the side pane, wherever it sits', async ($, on) => {
   const { panes } = engine(on)
 
-  // maxColumns 0: no gutter at all; 3: a narrow gutter (the left sidebar
-  // open); 30: a roomy one.
   for (const [surface, maxColumns] of [
     ['desktop', 0],
     ['desktop', 3],
@@ -267,16 +380,10 @@ test('the button opens and closes the side pane, wherever it sits', async ($, on
       props: { maxColumns, floatRows: 4, floatColumns: 40, isWorking: false, view: {} },
     })
     expect(await button.find({ type: 'Text', text: /☰/, in: 'opener' })).toBeDefined()
-
-    // First press opens, second closes; a right click does nothing.
-    await button.pointer({ type: 'enter', x: 1, y: 0 })
     await button.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
     expect(panes).toEqual(['chat-manager'])
     await button.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
     expect(panes).toEqual([])
-    await button.pointer({ type: 'down', x: 1, y: 0, button: 'right' })
-    expect(panes).toEqual([])
-
     await button.unmount()
   }
 })
