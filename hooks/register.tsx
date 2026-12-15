@@ -64,14 +64,19 @@ const INITIAL_VIEW: View = {
   linkKind: 'ilgili',
   isAddingTopic: false,
   tocOpen: null,
+  tocEditing: null,
   isThinking: false,
 }
 const view = atom({ plugin: 'chat-manager', key: 'view' } as const, INITIAL_VIEW, {
-  shape: 'view-5',
+  shape: 'view-6',
 })
 const canUndo = atom({ plugin: 'chat-manager', key: 'canUndo' } as const, false, {
   shape: 'undo-1',
 })
+const tocTitles = atom({ plugin: 'chat-manager', key: 'tocTitles' } as const, {}, { shape: 'toc-titles-1' })
+
+// A question of the table of contents, across reloads: its conversation and number.
+const tocKey = (sessionId: string, number: number) => `${sessionId}#${number}`
 
 // ---------- engine calls (top-level, as the validator requires) ----------
 
@@ -81,6 +86,72 @@ async function sync($: Engine) {
   const undo = await $.store.get('undo')
   await update($, nodes, () => list)
   await update($, canUndo, () => Array.isArray(undo))
+  const titles = asTitles(await $.store.get('toc-titles'))
+  await update($, tocTitles, () => titles)
+}
+
+function asTitles(raw: unknown): Record<string, string> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {}
+  }
+
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  )
+}
+
+// Gives a question of the table of contents a title of the person's (empty:
+// back to the question itself); a save of its answer on the map takes it too.
+async function renameQuestion($: Engine, q: { number: number; question: string; answer: string }, raw: string) {
+  const title = cut(raw.trim(), 80)
+  const key = tocKey(await $.session.id(), q.number)
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const held = await $.store.get('toc-titles', { isVersioned: true })
+    const titles = asTitles(held.value)
+    if (title) {
+      titles[key] = title
+    } else {
+      delete titles[key]
+    }
+    const { isSet } = await $.store.set('toc-titles', titles, { ifVersion: held.version })
+    if (isSet) {
+      await update($, tocTitles, () => titles)
+      break
+    }
+  }
+  const answerKey = textKey(q.answer)
+  if (answerKey) {
+    await mutate($, list =>
+      list.map(one =>
+        !isTopic(one) && textKey(one.text) === answerKey ? { ...one, title: title || titleOf(q.question) } : one,
+      ),
+    )
+  }
+  await setView($, v => ({ ...v, tocEditing: null }))
+}
+
+// From the chat's right-click menu: the table of contents, with the title of
+// the question this message belongs to open for editing.
+async function startRename($: Engine, text: string, role: 'user' | 'assistant') {
+  const flat = clean(text)
+  const probe = flat.slice(0, 80)
+  const questions = await questionsOf($)
+  const found = [...questions].reverse().find(q =>
+    role === 'user'
+      ? clean(q.question) === flat || (probe.length > 0 && clean(q.question).startsWith(probe))
+      : probe.length > 0 && (clean(q.answer).includes(probe) || flat.includes(clean(q.answer).slice(0, 80))),
+  )
+  if (found === undefined) {
+    $.ui.toast("Bu mesaj İçindekiler'de bulunamadı.")
+
+    return
+  }
+  await setView($, v => ({ ...v, tab: 'toc', tocOpen: null, tocEditing: found.number, editing: null }))
+  if (!(await isPaneOpen($))) {
+    await sync($)
+    await $.ui.open({ id: PANE, title: 'Chat Manager' })
+  }
+  await $.ui.scroll({ to: { key: `q:${found.number}` }, in: PANE, block: 'center' }).catch(() => undefined)
 }
 
 // Read-modify-write on the shared store, retried if another session wrote
@@ -274,14 +345,15 @@ async function patch($: Engine, id: string, change: Partial<Node>) {
 
 // The table of contents' star: saves the answer starred, or takes the star
 // off. A node that held nothing but that star leaves the map with it.
-async function toggleStar($: Engine, q: { question: string; answer: string }) {
+async function toggleStar($: Engine, q: { number: number; question: string; answer: string }) {
   const key = textKey(q.answer)
   const list = await read($, nodes)
   const found = list.find(one => !isTopic(one) && textKey(one.text) === key)
 
   if (found === undefined) {
     const saved = await saveAnswer($, { text: q.answer, question: q.question, requestId: null })
-    await patch($, saved.node.id, { isStarred: true })
+    const given = (await read($, tocTitles))[tocKey(await $.session.id(), q.number)]
+    await patch($, saved.node.id, given ? { isStarred: true, title: given } : { isStarred: true })
 
     return
   }
@@ -603,6 +675,8 @@ export const register: Register = on => {
   // requestId of each assistant block drawn in this session -> its text,
   // in the order first seen (newest last).
   const seen = new Map<string, string>()
+  // requestId of each of the person's messages drawn -> its text.
+  const asked = new Map<string, string>()
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -632,11 +706,20 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The same for the person's own messages: their questions.
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    if (e.props.text.trim().length > 0) {
+      asked.set(e.requestId, e.props.text)
+    }
+
+    return next(e)
+  })
+
   for (const command of ['kaydet', 'sonra'] as const) {
     on('command.run', { command }, async ($, e) => {
       const last = await lastAnswer($, seen)
       if (last === undefined) {
-        return { text: 'Kaydedilecek bir Claude cevabı bulunamadı.' }
+        return { text: 'Kaydedilecek bir Claude cevabı bulunamadı.', isTextDisplayOnly: true }
       }
       const isBranch = command === 'sonra'
       const saved = await saveAnswer($, {
@@ -647,14 +730,14 @@ export const register: Register = on => {
         isBranch,
       })
 
-      return { text: savedText(saved, isBranch) }
+      return { text: savedText(saved, isBranch), isTextDisplayOnly: true }
     })
   }
 
   on('command.run', { command: 'chat-manager' }, async $ => {
     const isOpen = await togglePane($)
 
-    return { text: isOpen ? 'Chat Manager açıldı.' : 'Chat Manager kapandı.' }
+    return { text: isOpen ? 'Chat Manager açıldı.' : 'Chat Manager kapandı.', isTextDisplayOnly: true }
   })
 
   // The round button in the chat's bottom-right corner; a click toggles the
@@ -707,6 +790,20 @@ export const register: Register = on => {
     const row = e.props.row
     const selected = e.props.selection?.text?.trim()
 
+    // On a question of the person's: only its title.
+    if (row?.component === 'UserMessage') {
+      const question = asked.get(row.requestId) ?? ''
+      if (question.trim().length === 0) {
+        return next(e)
+      }
+      const { Button } = $.ui.resolve(e)
+
+      return (
+        <Button key="rename-question" onPress={() => startRename($, question, 'user')}>
+          ✎ Başlığı değiştir
+        </Button>
+      )
+    }
     if (row?.component !== 'AssistantMessage') {
       return next(e)
     }
@@ -735,6 +832,9 @@ export const register: Register = on => {
             ☆ Seçili metni Chat Manager'a kaydet
           </Button>
         )}
+        <Button key="rename-answer" onPress={() => startRename($, text, 'assistant')}>
+          ✎ Başlığı değiştir
+        </Button>
       </Box>
     )
   })
@@ -1177,6 +1277,7 @@ export const register: Register = on => {
 
     const tocTab = async () => {
       const questions = await questionsOf($)
+      const titles = await read($, tocTitles)
       const savedBy = new Map(all.filter(one => !isTopic(one)).map(one => [textKey(one.text), one]))
 
       return (
@@ -1195,6 +1296,8 @@ export const register: Register = on => {
             const saved = q.answer ? savedBy.get(textKey(q.answer)) : undefined
             const isOpen = v.tocOpen === q.number
             const isStarred = saved?.isStarred === true
+            const given = titles[tocKey(sessionId, q.number)]
+            const isRenaming = v.tocEditing === q.number
 
             return (
               <Box
@@ -1208,17 +1311,37 @@ export const register: Register = on => {
                 <Box gap="xs" alignItems="flex-start">
                   <Text dimColor>{q.number}.</Text>
                   <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                    <Button
-                      key={`q-open:${q.number}`}
-                      plain
-                      label={titleOf(q.question)}
-                      onPress={() => setView($, x => ({ ...x, tocOpen: isOpen ? null : q.number }))}
-                    >
-                      <Text maxLines={isOpen ? undefined : 2}>{clean(q.question)}</Text>
-                    </Button>
+                    {isRenaming ? (
+                      <Input
+                        key={`q-title:${q.number}`}
+                        autoFocus
+                        placeholder="Başlık (boş bırakırsan soru görünür)"
+                        value={given ?? ''}
+                        submitLabel="kaydet"
+                        onSubmit={text => renameQuestion($, q, text)}
+                      />
+                    ) : (
+                      <Button
+                        key={`q-open:${q.number}`}
+                        plain
+                        label={given ?? titleOf(q.question)}
+                        onPress={() => setView($, x => ({ ...x, tocOpen: isOpen ? null : q.number }))}
+                      >
+                        <Text weight={given ? 'semibold' : 'regular'} maxLines={isOpen ? undefined : 2}>
+                          {given ?? clean(q.question)}
+                        </Text>
+                      </Button>
+                    )}
                   </Box>
-                  {q.answer && (
-                    <Box flexShrink={0}>
+                  <Box gap="xs" flexShrink={0} alignItems="center">
+                    <Box display={isRenaming ? 'flex' : 'none'} hover={isRenaming ? undefined : { display: 'flex' }}>
+                      {isRenaming
+                        ? quiet(`q-rename-cancel:${q.number}`, 'Vazgeç', () => setView($, x => ({ ...x, tocEditing: null })))
+                        : quiet(`q-rename:${q.number}`, '✎', () =>
+                            setView($, x => ({ ...x, tocEditing: q.number })),
+                          )}
+                    </Box>
+                    {q.answer && (
                       <Button
                         key={`q-star:${q.number}`}
                         plain
@@ -1226,9 +1349,16 @@ export const register: Register = on => {
                         label={isStarred ? '★' : '☆'}
                         onPress={() => toggleStar($, q)}
                       />
-                    </Box>
-                  )}
+                    )}
+                  </Box>
                 </Box>
+                {isOpen && given !== undefined && (
+                  <Box paddingLeft="md">
+                    <Text size="footnote" italic dimColor>
+                      Soru: {clean(q.question)}
+                    </Text>
+                  </Box>
+                )}
                 {isOpen && (
                   <Box flexDirection="column" gap="xs" paddingLeft="md">
                     {q.answer ? (

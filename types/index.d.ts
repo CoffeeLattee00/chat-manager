@@ -52,6 +52,8 @@ export type View = {
   isAddingTopic: boolean
   /** The question of the table of contents shown in full, by its number. */
   tocOpen: number | null
+  /** The question of the table of contents whose title is being edited. */
+  tocEditing: number | null
   /** Claude is organizing the map. */
   isThinking: boolean
 }
@@ -63,6 +65,8 @@ declare module 'claude-code' {
       view: Shaped<View>
       /** Whether the last automatic change can still be undone. */
       canUndo: Shaped<boolean>
+      /** Titles the person gave questions of the table of contents, by tocKey. */
+      tocTitles: Shaped<Record<string, string>>
     }
   }
 }

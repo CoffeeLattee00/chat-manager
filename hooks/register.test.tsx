@@ -499,3 +499,60 @@ test('the button opens and closes the side pane, wherever it sits', async ($, on
     await button.unmount()
   }
 })
+
+test('table of contents: a title of your own, from ✎ or the chat’s right-click menu', async ($, on) => {
+  const { panes, stored } = engine(on)
+  await $.session.start(start)
+  await $.command.run(run('chat-manager'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab:toc' })
+
+  // ✎ → a title; the question stays under it when opened.
+  await ui.press({ key: 'q-rename:1' })
+  await ui.input({ key: 'q-title:1', text: 'APA kaynakça' })
+  expect(await ui.find({ type: 'Text', text: /^APA kaynakça$/ })).toBeDefined()
+  await ui.press({ key: 'q-open:1' })
+  expect(await ui.find({ type: 'Text', text: /Soru: Kaynakça nasıl yazılır\?/ })).toBeDefined()
+
+  // Starring it puts it on the map under that title.
+  await ui.press({ key: 'q-star:1' })
+  expect(stored()[0]?.title).toBe('APA kaynakça')
+  // Renaming a saved one renames it on the map too; empty goes back to the question.
+  await ui.press({ key: 'q-rename:1' })
+  await ui.input({ key: 'q-title:1', text: '' })
+  expect(await ui.find({ type: 'Text', text: /^APA kaynakça$/ })).toBeUndefined()
+  expect(stored()[0]?.title).toBe('Kaynakça nasıl yazılır?')
+  await ui.press({ key: 'close' })
+  expect(panes).toEqual([])
+
+  // From the chat: right-click on the question opens the pane, editing its title.
+  const question = await $.ui.mount({
+    plugin: 'chat-manager',
+    component: 'UserMessage',
+    requestId: 'u2',
+    surface: 'desktop',
+    props: { text: 'Peki dipnotlar?', origin: 'person', isExpanded: false } as never,
+  })
+  const menu = await $.ui.mount({
+    plugin: 'chat-manager',
+    component: 'ContextMenu',
+    requestId: 'menu',
+    surface: 'desktop',
+    props: { row: { component: 'UserMessage', requestId: 'u2' } },
+  })
+  await menu.press({ key: 'rename-question' })
+  expect(panes).toEqual(['chat-manager'])
+  expect(await ui.find({ type: 'Input', key: 'q-title:2' })).toBeDefined()
+  await ui.input({ key: 'q-title:2', text: 'Dipnot kuralları' })
+  expect(await ui.find({ type: 'Text', text: /^Dipnot kuralları$/ })).toBeDefined()
+  await menu.unmount()
+  await question.unmount()
+  await ui.unmount()
+})
+
+test('command replies are for the screen only', async ($, on) => {
+  engine(on)
+  await $.session.start(start)
+  expect((await $.command.run(run('kaydet'))).isTextDisplayOnly).toBe(true)
+  expect((await $.command.run(run('chat-manager'))).isTextDisplayOnly).toBe(true)
+})

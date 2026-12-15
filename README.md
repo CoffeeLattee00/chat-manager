@@ -19,6 +19,7 @@ Yapay zekâyla konuşurken bilgi hep yukarıdan aşağı akar. Oysa düşünce b
 **İçindekiler**
 - Bu sohbette sorduğun soruların numaralı listesi; soruya tıklayınca cevabın tamamı açılır.
 - **☆** cevabı yıldızlar ve haritaya ekler; tekrar basınca yıldız kalkar.
+- Başlığı değiştirmek için satırın üzerine gelip **✎**'ye bas ya da sohbette o soruya veya cevaba sağ tıklayıp **✎ Başlığı değiştir**'i seç. Boş bırakırsan soru yeniden görünür.
 
 ## Kaydetme
 

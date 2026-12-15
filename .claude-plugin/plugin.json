@@ -1,6 +1,6 @@
 {
   "name": "chat-manager",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Claude Code için Chat Manager: sohbetin yanında bir bilgi haritası. Konular, ilişkiler, açık dallar, içindekiler ve Claude ile otomatik düzenleme.",
   "author": { "name": "CoffeeLattee00" },
   "homepage": "https://github.com/CoffeeLattee00/chat-manager",
