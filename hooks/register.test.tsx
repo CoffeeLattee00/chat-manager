@@ -30,11 +30,11 @@ const CHAT = [
 // the engine's. `panes` lists the panes open, `prompt` what went to the box.
 function engine(
   on: On,
-  opts: { oldFiles?: Record<string, string>; seed?: Record<string, unknown>; plan?: unknown } = {},
+  opts: { oldFiles?: Record<string, string>; seed?: Record<string, unknown>; plan?: unknown; draft?: string } = {},
 ) {
   const oldFiles = opts.oldFiles ?? {}
   const panes: string[] = []
-  const prompt: string[] = []
+  const prompt: { text: string; mode: string }[] = []
   const toasts: string[] = []
   const mem = new Map<string, { value: unknown; version: number }>(
     Object.entries(opts.seed ?? {}).map(([key, value]) => [key, { value, version: 1 }]),
@@ -84,8 +84,9 @@ function engine(
 
     return { value: undefined }
   })
+  on('prompt.read', () => ({ value: { text: opts.draft ?? '', cursor: (opts.draft ?? '').length } }))
   on('prompt.fill', (_, e) => {
-    prompt.push(e.text)
+    prompt.push({ text: e.text, mode: e.mode })
 
     return { isFilled: true }
   })
@@ -214,7 +215,7 @@ test("Claude's plan: topics, new nodes from questions, links, branches", () => {
 
 // ---------- the mod in the app ----------
 
-test('save, map, topic, move, relate and jump along a relation', async ($, on) => {
+test('save, the quiet list, a page, connect and follow a connection', async ($, on) => {
   const { panes, stored } = engine(on)
   await $.session.start(start)
 
@@ -225,36 +226,54 @@ test('save, map, topic, move, relate and jump along a relation', async ($, on) =
 
   expect((await $.command.run(run('chat-manager'))).text).toBe('Chat Manager açıldı.')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Button', key: `open:${stored()[0]?.id}` })).toBeDefined()
+  const answer = stored()[0] as Node
 
-  // A topic, and the answer moved under it.
+  // The list shows titles only: no actions until a page is open.
+  expect(await ui.find({ type: 'Button', key: `open:${answer.id}` })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: `link-btn:${answer.id}` })).toBeUndefined()
+  expect(await ui.find({ type: 'Markdown', key: `md:${answer.id}` })).toBeUndefined()
+
+  // A topic from the list.
   await ui.press({ key: 'add-topic' })
   await ui.input({ key: 'new-topic', text: 'Tez yazımı' })
   const topic = stored().find(n => n.title === 'Tez yazımı') as Node
-  const answer = stored().find(n => n.title === 'Peki dipnotlar?') as Node
+
+  // The answer's page: the whole answer, two plain actions, the rest under "Diğer".
+  await ui.press({ key: `open:${answer.id}` })
+  expect(await ui.find({ type: 'Markdown', key: `md:${answer.id}` })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: `link-btn:${answer.id}` })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: `mv:${answer.id}` })).toBeUndefined()
+  await ui.press({ key: `more:${answer.id}` })
   await ui.press({ key: `mv:${answer.id}` })
   await ui.select({ key: `move:${answer.id}`, value: topic.id })
   expect(stored().find(n => n.id === answer.id)?.parentId).toBe(topic.id)
-  expect(await ui.find({ type: 'Button', key: `fold:${topic.id}` })).toBeDefined()
+  // Its path leads up to the topic.
+  expect(await ui.find({ type: 'Button', key: `crumb:${topic.id}` })).toBeDefined()
 
-  // A sub-topic under the topic, then a relation to it.
+  // A sub-topic under the topic, from the topic's page.
+  await ui.press({ key: `crumb:${topic.id}` })
+  await ui.press({ key: `more:${topic.id}` })
   await ui.press({ key: `child-btn:${topic.id}` })
   await ui.input({ key: `child:${topic.id}`, text: 'Kaynakça' })
   const sub = stored().find(n => n.title === 'Kaynakça') as Node
   expect(sub.parentId).toBe(topic.id)
+
+  // Connect the answer to the sub-topic.
+  await ui.press({ key: `go:kid:${topic.id}:${answer.id}` })
   await ui.press({ key: `link-btn:${answer.id}` })
   await ui.select({ key: `link-kind:${answer.id}`, value: 'devami' })
   await ui.select({ key: `link-to:${answer.id}`, value: sub.id })
   expect(stored().find(n => n.id === answer.id)?.links).toEqual([{ to: sub.id, kind: 'devami' }])
 
-  // The relation shows on both nodes, and leads from one to the other.
-  await ui.press({ key: `open:${sub.id}` })
-  const back = await ui.find({ type: 'Button', key: `go-rel:${sub.id}:${answer.id}:devami:false` })
-  expect(back).toBeDefined()
-  await ui.press({ key: `go-rel:${sub.id}:${answer.id}:devami:false` })
+  // The connection shows on the other side too, and leads back.
+  await ui.press({ key: `go:rel:${answer.id}:${sub.id}:devami:true` })
+  expect(await ui.find({ type: 'Text', text: /^Kaynakça$/ })).toBeDefined()
+  await ui.press({ key: `go:rel:${sub.id}:${answer.id}:devami:false` })
   expect(await ui.find({ type: 'Markdown', key: `md:${answer.id}` })).toBeDefined()
 
-  // Folding hides the children.
+  // Back to the list: the tree, foldable.
+  await ui.press({ key: 'back' })
+  expect(await ui.find({ type: 'Button', key: `fold:${topic.id}` })).toBeDefined()
   await ui.press({ key: `fold:${topic.id}` })
   expect(await ui.find({ type: 'Button', key: `open:${sub.id}` })).toBeUndefined()
   await ui.press({ key: `fold:${topic.id}` })
@@ -264,40 +283,47 @@ test('save, map, topic, move, relate and jump along a relation', async ($, on) =
   expect(await ui.find({ type: 'Text', text: /^Tez yazımı$/ })).toBeDefined()
   await ui.input({ key: 'search', text: '', kind: 'change' })
 
-  // Deleting the topic lifts its children to the top.
+  // Deleting the topic lifts its children to the top and returns to the list.
+  await ui.press({ key: `open:${topic.id}` })
+  await ui.press({ key: `more:${topic.id}` })
   await ui.press({ key: `del:${topic.id}` })
   await ui.press({ key: `confirm-del:${topic.id}` })
   expect(stored().every(n => n.parentId === null)).toBe(true)
+  expect(await ui.find({ type: 'Button', key: 'add-topic' })).toBeDefined()
 
   await ui.press({ key: 'close' })
   expect(panes).toEqual([])
   await ui.unmount()
 })
 
-test('branches: /dal, the list, going back, done', async ($, on) => {
-  const { prompt, stored } = engine(on)
+test('come back later: /sonra, the list, going back keeps the draft, done', async ($, on) => {
+  const { prompt, stored } = engine(on, { draft: 'yarım kalmış yazım' })
   await $.session.start(start)
 
-  expect((await $.command.run(run('dal', 'Dipnot ayrıntısı'))).text).toBe('⑂ Açık dal: Dipnot ayrıntısı')
-  const branch = stored()[0] as Node
-  expect(branch.branch).toBe('open')
+  expect((await $.command.run(run('sonra', 'Dipnot ayrıntısı'))).text).toBe(
+    '↩ Sonra döneceğin konulara eklendi: Dipnot ayrıntısı',
+  )
+  const later = stored()[0] as Node
+  expect(later.branch).toBe('open')
 
   await $.command.run(run('chat-manager'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'tab:branches' })
   expect(await ui.find({ type: 'Text', text: /^Dipnot ayrıntısı$/ })).toBeDefined()
 
-  await ui.press({ key: `resume:${branch.id}` })
-  expect(prompt[0]).toContain('«Dipnot ayrıntısı»')
-  expect(prompt[0]).toContain('Peki dipnotlar?')
+  await ui.press({ key: `resume:${later.id}` })
+  expect(prompt[0]?.mode).toBe('append')
+  expect(prompt[0]?.text.startsWith('\n\n')).toBe(true)
+  expect(prompt[0]?.text).toContain('«Dipnot ayrıntısı»')
+  expect(prompt[0]?.text).toContain('Peki dipnotlar?')
 
-  await ui.press({ key: `done:${branch.id}` })
+  await ui.press({ key: `done:${later.id}` })
   expect(stored()[0]?.branch).toBe('done')
-  expect(await ui.find({ type: 'Text', text: /1 dal tamamlandı/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /1 konuya dönüldü/ })).toBeDefined()
   await ui.unmount()
 })
 
-test('table of contents: save a question, then it shows as saved', async ($, on) => {
+test('table of contents: the star stars and unstars; come back later from the answer', async ($, on) => {
   const { stored } = engine(on)
   await $.session.start(start)
   await $.command.run(run('chat-manager'))
@@ -306,14 +332,33 @@ test('table of contents: save a question, then it shows as saved', async ($, on)
 
   expect(await ui.find({ type: 'Button', key: 'q-open:1' })).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'q-open:2' })).toBeDefined()
+
+  // ☆ → ★: saved, starred.
+  await ui.press({ key: 'q-star:1' })
+  expect(stored()[0]?.question).toBe('Kaynakça nasıl yazılır?')
+  expect(stored()[0]?.isStarred).toBe(true)
+  expect(await ui.find({ type: 'Button', key: 'q-star:1', label: '★' } as never)).toBeDefined()
+  // ★ → ☆: a save that held nothing else leaves the map.
+  await ui.press({ key: 'q-star:1' })
+  expect(stored()).toEqual([])
+
+  // Kept when it holds more than the star (here: a note).
+  await ui.press({ key: 'q-star:1' })
+  const id = stored()[0]?.id as string
   await ui.press({ key: 'q-open:1' })
   expect(await ui.find({ type: 'Markdown', key: 'q-md:1' })).toBeDefined()
+  await ui.press({ key: 'q-show:1' })
+  await ui.press({ key: `more:${id}` })
+  await ui.press({ key: `notebtn:${id}` })
+  await ui.input({ key: `note:${id}`, text: 'önemli' })
+  await ui.press({ key: 'tab:toc' })
+  await ui.press({ key: 'q-star:1' })
+  expect(stored()[0]?.isStarred).toBe(false)
+  expect(stored()[0]?.note).toBe('önemli')
 
-  await ui.press({ key: 'q-save:1' })
-  expect(stored()[0]?.question).toBe('Kaynakça nasıl yazılır?')
-  expect(await ui.find({ type: 'Button', key: 'q-show:1' })).toBeDefined()
-
-  await ui.press({ key: 'q-branch:2' })
+  // "Sonra döneceğim" sits under the opened answer.
+  await ui.press({ key: 'q-open:2' })
+  await ui.press({ key: 'q-later:2' })
   expect(stored().find(n => n.question === 'Peki dipnotlar?')?.branch).toBe('open')
   await ui.unmount()
 })

@@ -377,7 +377,7 @@ export const toMarkdown = (list: readonly Node[], now: number) => {
   ]
   const walk = (parentId: string | null, depth: number) => {
     for (const node of childrenOf(list, parentId)) {
-      const mark = `${node.isStarred ? '★ ' : ''}${node.branch === 'open' ? '⑂ ' : ''}`
+      const mark = `${node.isStarred ? '★ ' : ''}${node.branch === 'open' ? '↩ ' : ''}`
       lines.push(`${'#'.repeat(Math.min(depth + 2, 6))} ${mark}${node.title}`, '')
       if (node.question) {
         lines.push(`> **Soru:** ${node.question.replace(/\n/g, '\n> ')}`, '')

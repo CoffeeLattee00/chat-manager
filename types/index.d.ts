@@ -41,8 +41,10 @@ export type Editing = 'note' | 'title' | 'move' | 'link' | 'child' | 'delete' | 
 export type View = {
   tab: Tab
   query: string
-  /** The node whose answer and relations are shown in full. */
+  /** The node whose page is shown (its answer and connections); null: the list. */
   openId: string | null
+  /** The page's less used actions are shown. */
+  isMore: boolean
   /** Nodes whose children are folded away. */
   collapsed: string[]
   editing: Editing

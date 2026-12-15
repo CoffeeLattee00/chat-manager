@@ -55,6 +55,7 @@ const INITIAL_VIEW: View = {
   tab: 'map',
   query: '',
   openId: null,
+  isMore: false,
   collapsed: [],
   editing: null,
   linkKind: 'ilgili',
@@ -63,7 +64,7 @@ const INITIAL_VIEW: View = {
   isThinking: false,
 }
 const view = atom({ plugin: 'chat-manager', key: 'view' } as const, INITIAL_VIEW, {
-  shape: 'view-4',
+  shape: 'view-5',
 })
 const canUndo = atom({ plugin: 'chat-manager', key: 'canUndo' } as const, false, {
   shape: 'undo-1',
@@ -179,7 +180,7 @@ async function saveAnswer(
 
 function savedText(saved: Saved, isBranch: boolean) {
   if (isBranch) {
-    return `⑂ Açık dal: ${saved.node.title}`
+    return `↩ Sonra döneceğin konulara eklendi: ${saved.node.title}`
   }
 
   return saved.isNew
@@ -210,6 +211,35 @@ async function patch($: Engine, id: string, change: Partial<Node>) {
   await mutate($, list => list.map(one => (one.id === id ? { ...one, ...change } : one)))
 }
 
+// The table of contents' star: saves the answer starred, or takes the star
+// off. A node that held nothing but that star leaves the map with it.
+async function toggleStar($: Engine, q: { question: string; answer: string }) {
+  const key = textKey(q.answer)
+  const list = await read($, nodes)
+  const found = list.find(one => !isTopic(one) && textKey(one.text) === key)
+
+  if (found === undefined) {
+    const saved = await saveAnswer($, { text: q.answer, question: q.question, requestId: null })
+    await patch($, saved.node.id, { isStarred: true })
+
+    return
+  }
+  if (!found.isStarred) {
+    await patch($, found.id, { isStarred: true })
+
+    return
+  }
+  const isBare =
+    found.parentId === null &&
+    found.note === '' &&
+    found.branch === null &&
+    childrenOf(list, found.id).length === 0 &&
+    relationsOf(list, found.id).length === 0
+  await mutate($, current =>
+    isBare ? removeNode(current, found.id) : current.map(one => (one.id === found.id ? { ...one, isStarred: false } : one)),
+  )
+}
+
 async function setBranch($: Engine, id: string, branch: Node['branch']) {
   const now = await $.clock.now()
   await patch($, id, { branch, branchAt: branch === null ? null : now })
@@ -224,11 +254,21 @@ async function focusNode($: Engine, id: string) {
     tab: 'map',
     query: '',
     openId: id,
+    isMore: false,
     editing: null,
     collapsed: v.collapsed.filter(one => !above.has(one)),
   }))
-  // Only a nicety: the node is open whether or not the pane moves.
-  await $.ui.scroll({ to: { key: `node:${id}` }, in: PANE, block: 'start' }).catch(() => undefined)
+  // A page starts at its top. Only a nicety: it is open whether or not the pane moves.
+  await $.ui.scroll({ to: 'start', in: PANE }).catch(() => undefined)
+}
+
+// From a page back to the list, with the node it showed in view.
+async function backToList($: Engine) {
+  const { openId } = await readView($)
+  await setView($, v => ({ ...v, openId: null, isMore: false, editing: null }))
+  if (openId !== null) {
+    await $.ui.scroll({ to: { key: `node:${openId}` }, in: PANE, block: 'center' }).catch(() => undefined)
+  }
 }
 
 // Back to a branch left for later: a message to Claude, ready in the box.
@@ -242,8 +282,11 @@ async function resumeBranch($: Engine, node: Node) {
     node.note ? `Notum: ${node.note}` : '',
     'Buradan devam edelim.',
   ].filter(Boolean)
-  const result = await $.prompt.fill({ text: lines.join('\n'), mode: 'replace' })
-  $.ui.toast(result.isFilled ? 'Dal yazı kutusuna hazırlandı; göndermen yeterli.' : 'Yazı kutusuna yazılamadı.')
+  // Added after whatever is typed already, never over it.
+  const draft = (await $.prompt.read()).text
+  const gap = draft.trim().length === 0 ? '' : draft.endsWith('\n') ? '\n' : '\n\n'
+  const result = await $.prompt.fill({ text: `${gap}${lines.join('\n')}`, mode: 'append' })
+  $.ui.toast(result.isFilled ? 'Hatırlatma yazı kutusuna eklendi; göndermen yeterli.' : 'Yazı kutusuna yazılamadı.')
 }
 
 async function copy($: Engine, node: Node, surface: string) {
@@ -506,8 +549,8 @@ export const register: Register = on => {
       description: "Son Claude cevabını Chat Manager'a kaydet (isteğe bağlı: başlık)",
     })
     await $.command.register({
-      name: 'dal',
-      description: 'Son cevabı açık dal olarak kaydet: sonra dönülecek konu (isteğe bağlı: başlık)',
+      name: 'sonra',
+      description: 'Son cevabı "sonra döneceğim" listesine ekle (isteğe bağlı: başlık)',
     })
     await $.command.register({ name: 'chat-manager', description: 'Chat Manager panelini aç ya da kapat' })
     await importOld($)
@@ -528,13 +571,13 @@ export const register: Register = on => {
     return next(e)
   })
 
-  for (const command of ['kaydet', 'dal'] as const) {
+  for (const command of ['kaydet', 'sonra'] as const) {
     on('command.run', { command }, async ($, e) => {
       const last = await lastAnswer($, seen)
       if (last === undefined) {
         return { text: 'Kaydedilecek bir Claude cevabı bulunamadı.' }
       }
-      const isBranch = command === 'dal'
+      const isBranch = command === 'sonra'
       const saved = await saveAnswer($, {
         text: last.answer,
         title: e.args,
@@ -624,7 +667,7 @@ export const register: Register = on => {
           ☆ Chat Manager'a kaydet
         </Button>
         <Button key="save-branch" onPress={() => save(false, true)}>
-          ⑂ Dal olarak kaydet (sonra döneceğim)
+          ↩ Sonra döneceğim
         </Button>
         {selected !== undefined && selected.length > 0 && (
           <Button key="save-selection" onPress={() => save(true, false)}>
@@ -635,7 +678,9 @@ export const register: Register = on => {
     )
   })
 
-  // The side pane: the map, the open branches, this conversation's contents.
+  // The side pane: the map, what to come back to, this conversation's contents.
+  // Kept quiet on purpose: lists show titles only; a click opens a page
+  // with the answer and its connections; rarer actions wait under "Diğer".
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Button, Input, Markdown, Select, Text } = $.ui.resolve(e)
     const v: View = { ...INITIAL_VIEW, ...(await read($, view)) }
@@ -643,307 +688,516 @@ export const register: Register = on => {
     const hasUndo = await read($, canUndo)
     const sessionId = await $.session.id()
     const byId = new Map(all.map(one => [one.id, one]))
-    const openBranches = all
+    const later = all
       .filter(one => one.branch === 'open')
       .sort((a, b) => (a.branchAt ?? 0) - (b.branchAt ?? 0))
 
-    const action = (key: string, text: string, run: () => unknown) => (
+    const quiet = (key: string, text: string, run: () => unknown) => (
       <Button key={key} plain dimColor label={text} onPress={() => run()} />
     )
-    const edit = (id: string, editing: Editing) => setView($, x => ({ ...x, openId: id, editing }))
+    const go = (id: string) => focusNode($, id)
+    const edit = (editing: Editing) => setView($, x => ({ ...x, editing }))
     const closeEditor = () => setView($, x => ({ ...x, editing: null }))
-    const toggleOpen = async (id: string) => {
-      const isOpening = v.openId !== id
-      await setView($, x => ({ ...x, openId: isOpening ? id : null, editing: null }))
-      if (isOpening) {
-        await $.ui.scroll({ to: { key: `node:${id}` }, in: PANE, block: 'start' }).catch(() => undefined)
-      }
-    }
     const toggleFold = (id: string) =>
       setView($, x => ({
         ...x,
         collapsed: x.collapsed.includes(id) ? x.collapsed.filter(one => one !== id) : [...x.collapsed, id],
       }))
+    const fullName = (n: Node) => cut([pathOf(all, n.id), n.title].filter(Boolean).join(' › '), 70)
 
-    // ----- the editors under an open node -----
+    // ----- a node's page -----
 
     const editor = (n: Node) => {
-      if (v.openId !== n.id || v.editing === null) {
-        return null
-      }
-      if (v.editing === 'note') {
-        return (
-          <Input
-            key={`note:${n.id}`}
-            rows={3}
-            autoFocus
-            placeholder="Not…"
-            value={n.note}
-            submitLabel="kaydet"
-            onSubmit={text => patch($, n.id, { note: text.trim() }).then(closeEditor)}
-          />
-        )
-      }
-      if (v.editing === 'title') {
-        return (
-          <Input
-            key={`title:${n.id}`}
-            autoFocus
-            value={n.title}
-            submitLabel="kaydet"
-            onSubmit={text =>
-              (text.trim() ? patch($, n.id, { title: cut(text.trim(), 80) }) : Promise.resolve()).then(closeEditor)
-            }
-          />
-        )
-      }
-      if (v.editing === 'child') {
-        return (
-          <Input
-            key={`child:${n.id}`}
-            autoFocus
-            placeholder="Alt konunun adı"
-            submitLabel="ekle"
-            onSubmit={text => addTopic($, text, n.id)}
-          />
-        )
-      }
-      if (v.editing === 'move') {
-        const below = descendantsOf(all, n.id)
-        const options = all
-          .filter(one => one.id !== n.id && !below.has(one.id))
-          .map(one => ({ value: one.id, label: cut([pathOf(all, one.id), one.title].filter(Boolean).join(' › '), 70) }))
-
-        return (
-          <Select
-            key={`move:${n.id}`}
-            label="Neyin altına?"
-            autoFocus
-            value={n.parentId ?? ''}
-            options={[{ value: '', label: '— En üst seviye —' }, ...options]}
-            onSelect={value =>
-              mutate($, list => moveNode(list, n.id, value || null))
-                .then(() => (value ? setView($, x => ({ ...x, collapsed: x.collapsed.filter(one => one !== value) })) : undefined))
-                .then(closeEditor)
-            }
-          />
-        )
-      }
-      if (v.editing === 'link') {
-        const options = all
-          .filter(one => one.id !== n.id)
-          .map(one => ({ value: one.id, label: cut([pathOf(all, one.id), one.title].filter(Boolean).join(' › '), 70) }))
-
-        return (
-          <Box flexDirection="column" gap="xs">
-            <Select
-              key={`link-kind:${n.id}`}
-              label="İlişki"
-              value={v.linkKind}
-              options={LINK_KINDS.map(k => ({ value: k.kind, label: k.label }))}
-              onSelect={value => setView($, x => ({ ...x, linkKind: value as LinkKind }))}
+      switch (v.editing) {
+        case null:
+          return null
+        case 'note':
+          return (
+            <Input
+              key={`note:${n.id}`}
+              rows={3}
+              autoFocus
+              placeholder="Not…"
+              value={n.note}
+              submitLabel="kaydet"
+              onSubmit={text => patch($, n.id, { note: text.trim() }).then(closeEditor)}
             />
-            {options.length === 0 ? (
-              <Text size="footnote" dimColor>
-                İlişkilendirecek başka bir düğüm yok.
-              </Text>
-            ) : (
+          )
+        case 'title':
+          return (
+            <Input
+              key={`title:${n.id}`}
+              autoFocus
+              value={n.title}
+              submitLabel="kaydet"
+              onSubmit={text =>
+                (text.trim() ? patch($, n.id, { title: cut(text.trim(), 80) }) : Promise.resolve()).then(closeEditor)
+              }
+            />
+          )
+        case 'child':
+          return (
+            <Input
+              key={`child:${n.id}`}
+              autoFocus
+              placeholder="Alt konunun adı"
+              submitLabel="ekle"
+              onSubmit={text => addTopic($, text, n.id)}
+            />
+          )
+        case 'move': {
+          const below = descendantsOf(all, n.id)
+
+          return (
+            <Select
+              key={`move:${n.id}`}
+              label="Hangi konunun altına?"
+              autoFocus
+              value={n.parentId ?? ''}
+              options={[
+                { value: '', label: '— En üst seviye —' },
+                ...all
+                  .filter(one => one.id !== n.id && !below.has(one.id))
+                  .map(one => ({ value: one.id, label: fullName(one) })),
+              ]}
+              onSelect={value => mutate($, list => moveNode(list, n.id, value || null)).then(closeEditor)}
+            />
+          )
+        }
+        case 'link': {
+          const others = all.filter(one => one.id !== n.id)
+
+          return (
+            <Box flexDirection="column" gap="xs">
               <Select
-                key={`link-to:${n.id}`}
-                label="Hangisiyle?"
-                autoFocus
-                options={options}
-                onSelect={value => mutate($, list => addLink(list, n.id, value, v.linkKind)).then(closeEditor)}
+                key={`link-kind:${n.id}`}
+                label="Nasıl bir bağlantı?"
+                value={v.linkKind}
+                options={LINK_KINDS.map(k => ({ value: k.kind, label: k.label }))}
+                onSelect={value => setView($, x => ({ ...x, linkKind: value as LinkKind }))}
               />
-            )}
-          </Box>
-        )
+              {others.length === 0 ? (
+                <Text size="footnote" dimColor>
+                  Bağlanacak başka bir kayıt yok.
+                </Text>
+              ) : (
+                <Select
+                  key={`link-to:${n.id}`}
+                  label="Hangi kayıtla?"
+                  autoFocus
+                  options={others.map(one => ({ value: one.id, label: fullName(one) }))}
+                  onSelect={value => mutate($, list => addLink(list, n.id, value, v.linkKind)).then(closeEditor)}
+                />
+              )}
+              {quiet(`link-cancel:${n.id}`, 'Vazgeç', closeEditor)}
+            </Box>
+          )
+        }
+        case 'delete': {
+          const kids = childrenOf(all, n.id).length
+
+          return (
+            <Box gap="sm" alignItems="center" flexWrap="wrap">
+              <Text size="footnote">
+                {kids > 0 ? `Silinsin mi? Altındaki ${kids} kayıt bir üste taşınır.` : 'Bu kayıt silinsin mi?'}
+              </Text>
+              <Button
+                key={`confirm-del:${n.id}`}
+                variant="primary"
+                label="Sil"
+                onPress={() => mutate($, list => removeNode(list, n.id)).then(() => backToList($))}
+              />
+              {quiet(`cancel-del:${n.id}`, 'Vazgeç', closeEditor)}
+            </Box>
+          )
+        }
       }
-
-      const kids = childrenOf(all, n.id).length
-
-      return (
-        <Box gap="sm" alignItems="center" flexWrap="wrap">
-          <Text size="footnote">
-            {kids > 0 ? `Silinsin mi? ${kids} alt düğümü bir üste taşınır.` : 'Bu düğüm silinsin mi?'}
-          </Text>
-          <Button
-            key={`confirm-del:${n.id}`}
-            variant="primary"
-            label="Sil"
-            onPress={() =>
-              mutate($, list => removeNode(list, n.id)).then(() => setView($, x => ({ ...x, openId: null, editing: null })))
-            }
-          />
-          <Button key={`cancel-del:${n.id}`} plain dimColor label="Vazgeç" onPress={closeEditor} />
-        </Box>
-      )
     }
 
-    // ----- one node: its row, and when open its answer and relations -----
+    // A connection: what it is (in the accent) and where it leads.
+    const connection = (key: string, label: string, target: Node, remove?: () => unknown) => (
+      <Box key={`conn:${key}`} gap="xs" alignItems="center">
+        <Button key={`go:${key}`} plain label={`${label}: ${target.title}`} onPress={() => go(target.id)}>
+          <Text size="footnote" color={ACCENT}>
+            {label}
+          </Text>{' '}
+          <Text size="footnote">{target.title}</Text>
+        </Button>
+        {remove !== undefined && quiet(`unlink:${key}`, '×', remove)}
+      </Box>
+    )
 
-    const nodeBody = (n: Node, showPath: boolean) => {
-      const isOpen = v.openId === n.id
+    const page = (n: Node) => {
+      const above = ancestorsOf(all, n.id)
       const kids = childrenOf(all, n.id)
-      const isFolded = v.collapsed.includes(n.id)
       const relations = relationsOf(all, n.id)
       const parent = n.parentId === null ? undefined : byId.get(n.parentId)
-      const isHere = n.sessionId === sessionId
       const meta = [
         isTopic(n) ? 'Konu' : dateOf(n.createdAt),
-        isHere ? 'bu oturum' : n.project,
-        kids.length > 0 ? `${kids.length} alt` : '',
+        n.sessionId === sessionId ? 'bu sohbet' : n.project,
       ].filter(Boolean)
 
       return (
-        <Box flexDirection="column" gap="xs" paddingX="xs" paddingY="xs" hover={{ backgroundColor: ROW_HOVER }}>
-          <Box justifyContent="space-between" alignItems="flex-start" gap="sm">
-            <Box gap="xs" alignItems="flex-start" flexGrow={1} flexShrink={1} minWidth={0}>
-              {kids.length > 0 && !showPath ? (
-                <Button key={`fold:${n.id}`} plain dimColor label={isFolded ? '▸' : '▾'} onPress={() => toggleFold(n.id)} />
-              ) : (
-                <Text dimColor>{isTopic(n) ? '◦' : '•'}</Text>
-              )}
-              <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-                <Button key={`open:${n.id}`} plain label={n.title} onPress={() => toggleOpen(n.id)}>
-                  <Text weight={isTopic(n) ? 'bold' : 'semibold'} maxLines={isOpen ? undefined : 1}>
-                    {n.title}
-                  </Text>
-                </Button>
-                {showPath && pathOf(all, n.id) && (
-                  <Text size="caption" dimColor maxLines={1}>
-                    {pathOf(all, n.id)}
-                  </Text>
-                )}
-              </Box>
-            </Box>
-            <Box gap="xs" alignItems="center" flexShrink={0}>
-              {relations.length > 0 && (
-                <Text size="caption" dimColor>
-                  ↔{relations.length}
-                </Text>
-              )}
-              {n.branch === 'open' && (
-                <Text size="caption" color={ACCENT}>
-                  ⑂
-                </Text>
-              )}
-              <Button
-                key={`star:${n.id}`}
-                plain
-                dimColor={!n.isStarred}
-                label={n.isStarred ? '★' : '☆'}
-                onPress={() => patch($, n.id, { isStarred: !n.isStarred })}
-              />
-            </Box>
+        <Box flexDirection="column" gap="md">
+          <Box justifyContent="space-between" alignItems="center">
+            {quiet('back', '← Harita', () => backToList($))}
+            <Button
+              key={`star:${n.id}`}
+              plain
+              dimColor={!n.isStarred}
+              label={n.isStarred ? '★' : '☆'}
+              onPress={() => patch($, n.id, { isStarred: !n.isStarred })}
+            />
           </Box>
 
-          {isOpen && (
-            <Box flexDirection="column" gap="xs">
-              <Text size="caption" dimColor>
-                {meta.join(' · ')}
-              </Text>
-              {parent !== undefined && (
-                <Button key={`up:${n.id}`} plain dimColor label={`↑ Üst konu: ${parent.title}`} onPress={() => focusNode($, parent.id)} />
-              )}
-              {n.question && (
-                <Text size="footnote" italic dimColor maxLines={4}>
-                  Soru: {clean(n.question)}
-                </Text>
-              )}
-              {n.text ? (
-                <Markdown key={`md:${n.id}`} text={n.text} />
-              ) : (
-                <Text size="footnote" dimColor>
-                  Bu bir konu başlığı: altına alt konular ekleyebilir, kayıtları buraya taşıyabilirsin.
-                </Text>
-              )}
-              {relations.length > 0 && (
-                <Box flexDirection="column">
-                  <Text size="caption" weight="semibold">
-                    İlişkiler
-                  </Text>
-                  {relations.map(rel => (
-                    <Box key={`rel:${n.id}:${rel.node.id}:${rel.kind}:${rel.isOutgoing}`} gap="xs" alignItems="center">
-                      <Button
-                        key={`go-rel:${n.id}:${rel.node.id}:${rel.kind}:${rel.isOutgoing}`}
-                        plain
-                        label={`${relationLabel(rel.kind, rel.isOutgoing)}: ${rel.node.title}`}
-                        onPress={() => focusNode($, rel.node.id)}
-                      >
-                        <Text size="footnote" color={ACCENT}>
-                          {relationLabel(rel.kind, rel.isOutgoing)}
-                        </Text>{' '}
-                        <Text size="footnote">{rel.node.title}</Text>
-                      </Button>
-                      <Button
-                        key={`unlink:${n.id}:${rel.node.id}:${rel.kind}:${rel.isOutgoing}`}
-                        plain
-                        dimColor
-                        label="×"
-                        onPress={() => mutate($, list => removeLink(list, n.id, rel.node.id, rel.kind))}
-                      />
-                    </Box>
-                  ))}
-                </Box>
-              )}
-            </Box>
+          <Box flexDirection="column" gap="xs">
+            {above.length > 0 && (
+              <Box gap="xs" flexWrap="wrap" alignItems="center">
+                {above.map((a, i) => (
+                  <Box key={`crumb-box:${a.id}`} gap="xs" alignItems="center">
+                    {i > 0 && <Text dimColor>›</Text>}
+                    {quiet(`crumb:${a.id}`, a.title, () => go(a.id))}
+                  </Box>
+                ))}
+              </Box>
+            )}
+            <Text size="heading" weight="semibold">
+              {n.title}
+            </Text>
+            <Text size="caption" dimColor>
+              {meta.join(' · ')}
+              {n.branch === 'open' ? ' · ' : ''}
+              {n.branch === 'open' && <Text color={ACCENT}>↩ sonra dönülecek</Text>}
+            </Text>
+          </Box>
+
+          {n.question && (
+            <Text size="footnote" italic dimColor maxLines={4}>
+              Soru: {clean(n.question)}
+            </Text>
           )}
-          {!isOpen && n.text && (
-            <Button key={`more:${n.id}`} plain label="Tamamını göster" onPress={() => toggleOpen(n.id)}>
-              <Text size="footnote" dimColor maxLines={1}>
-                {previewOf(n.text)}
-              </Text>
-            </Button>
+          {n.text ? (
+            <Markdown key={`md:${n.id}`} text={n.text} />
+          ) : (
+            <Text size="footnote" dimColor>
+              Bu bir konu başlığı. Kayıtları “Diğer › Taşı” ile buraya getirebilir, altına yeni konu açabilirsin.
+            </Text>
           )}
-          {n.note.length > 0 && (
+          {n.note && (
             <Text size="footnote" italic color={ACCENT}>
               ✎ {n.note}
             </Text>
           )}
+
+          <Box flexDirection="column" gap="xs">
+            <Text size="caption" weight="semibold" dimColor>
+              BAĞLANTILAR
+            </Text>
+            {parent === undefined && kids.length === 0 && relations.length === 0 && (
+              <Text size="footnote" dimColor>
+                Henüz bağlantı yok. “↔ Bağla” ile bu kaydı başka bir kayıtla ilişkilendir.
+              </Text>
+            )}
+            {parent !== undefined && connection(`up:${n.id}`, '↑ Üst konu', parent)}
+            {kids.map(kid => connection(`kid:${n.id}:${kid.id}`, '↳ Alt', kid))}
+            {relations.map(rel =>
+              connection(
+                `rel:${n.id}:${rel.node.id}:${rel.kind}:${rel.isOutgoing}`,
+                relationLabel(rel.kind, rel.isOutgoing),
+                rel.node,
+                () => mutate($, list => removeLink(list, n.id, rel.node.id, rel.kind)),
+              ),
+            )}
+          </Box>
+
           {editor(n)}
-          <Box
-            gap="sm"
-            flexWrap="wrap"
-            display={isOpen ? 'flex' : 'none'}
-            hover={isOpen ? undefined : { display: 'flex' }}
-          >
-            {action(`child-btn:${n.id}`, '+ Alt konu', () => edit(n.id, 'child'))}
-            {action(`link-btn:${n.id}`, '↔ İlişkilendir', () => edit(n.id, 'link'))}
-            {n.branch === 'open'
-              ? action(`branch-done:${n.id}`, '✓ Dalı kapat', () => setBranch($, n.id, 'done'))
-              : action(`branch-open:${n.id}`, '⑂ Dal aç', () => setBranch($, n.id, 'open'))}
-            {action(`up-btn:${n.id}`, '↑', () => mutate($, list => shiftNode(list, n.id, -1)))}
-            {action(`down-btn:${n.id}`, '↓', () => mutate($, list => shiftNode(list, n.id, 1)))}
-            {action(`mv:${n.id}`, 'Taşı', () => edit(n.id, 'move'))}
-            {n.text && action(`ins:${n.id}`, 'Sohbete ekle', () => insertIntoPrompt($, n))}
-            <Button key={`copy:${n.id}`} plain dimColor label="Kopyala" onPress={press => copy($, n, press.surface)} />
-            {action(`notebtn:${n.id}`, n.note ? 'Notu düzenle' : 'Not', () => edit(n.id, 'note'))}
-            {action(`ren:${n.id}`, 'Adlandır', () => edit(n.id, 'title'))}
-            {action(`del:${n.id}`, 'Sil', () => edit(n.id, 'delete'))}
+
+          <Box gap="md" alignItems="center" flexWrap="wrap">
+            <Button key={`link-btn:${n.id}`} label="↔ Bağla" onPress={() => edit('link')} />
+            {n.branch === 'open' ? (
+              <Button key={`branch-done:${n.id}`} label="✓ Döndüm" onPress={() => setBranch($, n.id, 'done')} />
+            ) : (
+              <Button key={`branch-open:${n.id}`} label="↩ Sonra döneceğim" onPress={() => setBranch($, n.id, 'open')} />
+            )}
+            {quiet(`more:${n.id}`, v.isMore ? 'Diğer ▴' : 'Diğer ▾', () =>
+              setView($, x => ({ ...x, isMore: !x.isMore })),
+            )}
+          </Box>
+          {v.isMore && (
+            <Box gap="sm" flexWrap="wrap">
+              {quiet(`child-btn:${n.id}`, '+ Alt konu', () => edit('child'))}
+              {quiet(`mv:${n.id}`, 'Taşı', () => edit('move'))}
+              {quiet(`up-btn:${n.id}`, '↑ Yukarı', () => mutate($, list => shiftNode(list, n.id, -1)))}
+              {quiet(`down-btn:${n.id}`, '↓ Aşağı', () => mutate($, list => shiftNode(list, n.id, 1)))}
+              {n.text && quiet(`ins:${n.id}`, 'Sohbete ekle', () => insertIntoPrompt($, n))}
+              <Button key={`copy:${n.id}`} plain dimColor label="Kopyala" onPress={press => copy($, n, press.surface)} />
+              {quiet(`notebtn:${n.id}`, n.note ? 'Notu düzenle' : 'Not ekle', () => edit('note'))}
+              {quiet(`ren:${n.id}`, 'Adlandır', () => edit('title'))}
+              {quiet(`del:${n.id}`, 'Sil', () => edit('delete'))}
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    // ----- the list: titles only -----
+
+    const row = (n: Node, showPath: boolean) => {
+      const kids = childrenOf(all, n.id)
+      const links = relationsOf(all, n.id).length
+
+      return (
+        <Box gap="xs" alignItems="center" paddingX="xs" paddingY="xs" hover={{ backgroundColor: ROW_HOVER }}>
+          {kids.length > 0 && !showPath ? (
+            <Button
+              key={`fold:${n.id}`}
+              plain
+              dimColor
+              label={v.collapsed.includes(n.id) ? '▸' : '▾'}
+              onPress={() => toggleFold(n.id)}
+            />
+          ) : (
+            <Text dimColor>·</Text>
+          )}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+            <Button key={`open:${n.id}`} plain label={n.title} onPress={() => go(n.id)}>
+              <Text weight={isTopic(n) ? 'semibold' : 'regular'} maxLines={1}>
+                {n.title}
+              </Text>
+            </Button>
+            {showPath && pathOf(all, n.id) && (
+              <Text size="caption" dimColor maxLines={1}>
+                {pathOf(all, n.id)}
+              </Text>
+            )}
+          </Box>
+          <Box gap="xs" alignItems="center" flexShrink={0}>
+            {links > 0 && (
+              <Text size="caption" dimColor>
+                ↔ {links}
+              </Text>
+            )}
+            {n.branch === 'open' && (
+              <Text size="caption" color={ACCENT}>
+                ↩
+              </Text>
+            )}
+            {n.isStarred && <Text color={ACCENT}>★</Text>}
           </Box>
         </Box>
       )
     }
 
-    // The tree: a node, then (unless folded) its children, indented.
-    const branchOf = (n: Node, depth: number, trail: ReadonlySet<string>): RenderElement => {
+    const tree = (n: Node, trail: ReadonlySet<string>): RenderElement => {
       const kids = childrenOf(all, n.id).filter(one => !trail.has(one.id))
       const next = new Set([...trail, n.id])
 
       return (
         <Box key={`node:${n.id}`} flexDirection="column">
-          {nodeBody(n, false)}
+          {row(n, false)}
           {kids.length > 0 && !v.collapsed.includes(n.id) && (
             <Box flexDirection="column" paddingLeft="md">
-              {kids.map(kid => branchOf(kid, depth + 1, next))}
+              {kids.map(kid => tree(kid, next))}
             </Box>
           )}
         </Box>
       )
     }
 
-    // ----- the tabs -----
+    const mapTab = () => {
+      const open = v.openId === null ? undefined : byId.get(v.openId)
+      if (open !== undefined) {
+        return page(open)
+      }
+      const hits = v.query.trim() ? all.filter(one => matches(all, one, v.query)) : []
+
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Box gap="sm" alignItems="center">
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Input
+                key="search"
+                placeholder="Ara…"
+                value={v.query}
+                submitLabel="ara"
+                onInput={text => setView($, x => ({ ...x, query: text }))}
+                onSubmit={text => setView($, x => ({ ...x, query: text }))}
+              />
+            </Box>
+            {!v.isAddingTopic && quiet('add-topic', '+ Konu', () => setView($, x => ({ ...x, isAddingTopic: true })))}
+          </Box>
+          {v.isAddingTopic && (
+            <Input
+              key="new-topic"
+              autoFocus
+              placeholder="Yeni konunun adı"
+              submitLabel="ekle"
+              onSubmit={text => addTopic($, text, null)}
+            />
+          )}
+
+          {all.length === 0 && (
+            <Text dimColor size="footnote">
+              Harita boş. Önemli bir cevaba sağ tıklayıp “Chat Manager'a kaydet”i seç ya da İçindekiler'de ☆'a bas.
+            </Text>
+          )}
+          {v.query.trim() !== '' ? (
+            hits.length === 0 ? (
+              <Text dimColor size="footnote">
+                Eşleşen bir şey yok.
+              </Text>
+            ) : (
+              <Box flexDirection="column">
+                {hits.map(n => (
+                  <Box key={`node:${n.id}`} flexDirection="column">
+                    {row(n, true)}
+                  </Box>
+                ))}
+              </Box>
+            )
+          ) : (
+            <Box flexDirection="column">{childrenOf(all, null).map(n => tree(n, new Set()))}</Box>
+          )}
+        </Box>
+      )
+    }
+
+    // ----- what to come back to -----
+
+    const laterTab = () => {
+      const done = all.filter(one => one.branch === 'done').length
+
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Text size="footnote" dimColor>
+            Konu ikiye ayrıldığında bir tarafı burada bekletirsin. “Geri dön”, kaldığın yeri Claude'a hatırlatan bir
+            mesajı yazı kutusuna ekler.
+          </Text>
+          {later.length === 0 && (
+            <Text size="footnote" dimColor>
+              Şimdilik dönülecek bir konu yok. Bir cevaba sağ tıklayıp “↩ Sonra döneceğim”i seç.
+            </Text>
+          )}
+          {later.map(n => (
+            <Box
+              key={`later:${n.id}`}
+              flexDirection="column"
+              gap="xs"
+              paddingX="xs"
+              paddingY="sm"
+              hover={{ backgroundColor: ROW_HOVER }}
+            >
+              <Button key={`later-open:${n.id}`} plain label={n.title} onPress={() => go(n.id)}>
+                <Text weight="semibold" maxLines={2}>
+                  {n.title}
+                </Text>
+              </Button>
+              {(n.question || n.text) && (
+                <Text size="footnote" dimColor maxLines={2}>
+                  {previewOf(n.question || n.text)}
+                </Text>
+              )}
+              <Box gap="md" alignItems="center">
+                <Button key={`resume:${n.id}`} variant="primary" label="↩ Geri dön" onPress={() => resumeBranch($, n)} />
+                {quiet(`done:${n.id}`, '✓ Döndüm', () => setBranch($, n.id, 'done'))}
+              </Box>
+            </Box>
+          ))}
+          {done > 0 && (
+            <Text size="caption" dimColor>
+              {done} konuya dönüldü.
+            </Text>
+          )}
+        </Box>
+      )
+    }
+
+    // ----- this conversation's questions -----
+
+    const tocTab = async () => {
+      const questions = await questionsOf($)
+      const savedBy = new Map(all.filter(one => !isTopic(one)).map(one => [textKey(one.text), one]))
+
+      return (
+        <Box flexDirection="column">
+          <Box paddingBottom="sm">
+            <Text size="footnote" dimColor>
+              Bu sohbetteki sorular. Önemli olanı ☆ ile yıldızla, haritaya eklenir. Soruya tıklayınca cevabı açılır.
+            </Text>
+          </Box>
+          {questions.length === 0 && (
+            <Text size="footnote" dimColor>
+              Bu sohbette henüz soru yok.
+            </Text>
+          )}
+          {questions.map(q => {
+            const saved = q.answer ? savedBy.get(textKey(q.answer)) : undefined
+            const isOpen = v.tocOpen === q.number
+            const isStarred = saved?.isStarred === true
+
+            return (
+              <Box
+                key={`q:${q.number}`}
+                flexDirection="column"
+                gap="xs"
+                paddingX="xs"
+                paddingY="xs"
+                hover={{ backgroundColor: ROW_HOVER }}
+              >
+                <Box gap="xs" alignItems="flex-start">
+                  <Text dimColor>{q.number}.</Text>
+                  <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                    <Button
+                      key={`q-open:${q.number}`}
+                      plain
+                      label={titleOf(q.question)}
+                      onPress={() => setView($, x => ({ ...x, tocOpen: isOpen ? null : q.number }))}
+                    >
+                      <Text maxLines={isOpen ? undefined : 2}>{clean(q.question)}</Text>
+                    </Button>
+                  </Box>
+                  {q.answer && (
+                    <Box flexShrink={0}>
+                      <Button
+                        key={`q-star:${q.number}`}
+                        plain
+                        dimColor={!isStarred}
+                        label={isStarred ? '★' : '☆'}
+                        onPress={() => toggleStar($, q)}
+                      />
+                    </Box>
+                  )}
+                </Box>
+                {isOpen && (
+                  <Box flexDirection="column" gap="xs" paddingLeft="md">
+                    {q.answer ? (
+                      <Markdown key={`q-md:${q.number}`} text={q.answer} />
+                    ) : (
+                      <Text size="footnote" dimColor>
+                        Henüz cevap yok.
+                      </Text>
+                    )}
+                    {q.answer && (
+                      <Box gap="md">
+                        {saved !== undefined && quiet(`q-show:${q.number}`, 'Haritada aç', () => go(saved.id))}
+                        {saved?.branch !== 'open' &&
+                          quiet(`q-later:${q.number}`, '↩ Sonra döneceğim', () =>
+                            saveAnswer($, { text: q.answer, question: q.question, requestId: null, isBranch: true }).then(
+                              s => $.ui.toast(savedText(s, true)),
+                            ),
+                          )}
+                      </Box>
+                    )}
+                  </Box>
+                )}
+              </Box>
+            )
+          })}
+        </Box>
+      )
+    }
+
+    // ----- the frame -----
 
     const tabButton = (tab: Tab, text: string, count?: number) => {
       const isActive = v.tab === tab
@@ -958,250 +1212,17 @@ export const register: Register = on => {
           <Text color={isActive ? ACCENT : undefined} weight={isActive ? 'semibold' : 'regular'}>
             {text}
           </Text>
-          {count !== undefined && count > 0 ? (
-            <Text dimColor>
-              {' '}
-              {count}
-            </Text>
-          ) : null}
+          {count !== undefined && count > 0 ? <Text dimColor> {count}</Text> : null}
         </Button>
-      )
-    }
-
-    const mapTab = () => {
-      const hits = v.query.trim() ? all.filter(one => matches(all, one, v.query)) : []
-
-      return (
-        <Box flexDirection="column" gap="sm">
-          <Input
-            key="search"
-            placeholder="Haritada ara: başlık, metin, soru, not…"
-            value={v.query}
-            submitLabel="ara"
-            onInput={text => setView($, x => ({ ...x, query: text }))}
-            onSubmit={text => setView($, x => ({ ...x, query: text }))}
-          />
-          <Box gap="sm" alignItems="center" flexWrap="wrap">
-            {v.isAddingTopic ? (
-              <Input
-                key="new-topic"
-                autoFocus
-                placeholder="Yeni konunun adı"
-                submitLabel="ekle"
-                onSubmit={text => addTopic($, text, null)}
-              />
-            ) : (
-              <Button
-                key="add-topic"
-                plain
-                dimColor
-                label="+ Konu"
-                onPress={() => setView($, x => ({ ...x, isAddingTopic: true }))}
-              />
-            )}
-            {all.some(one => childrenOf(all, one.id).length > 0) && (
-              <Button
-                key="fold-all"
-                plain
-                dimColor
-                label={v.collapsed.length > 0 ? 'Hepsini aç' : 'Hepsini kapat'}
-                onPress={() =>
-                  setView($, x => ({
-                    ...x,
-                    collapsed:
-                      x.collapsed.length > 0
-                        ? []
-                        : all.filter(one => childrenOf(all, one.id).length > 0).map(one => one.id),
-                  }))
-                }
-              />
-            )}
-          </Box>
-
-          {all.length === 0 && (
-            <Text dimColor size="footnote">
-              Harita boş. Bir Claude cevabına sağ tıklayıp “Chat Manager'a kaydet”i seç, /kaydet yaz ya da
-              İçindekiler'den bir soruyu ☆ ile ekle. “✨ Düzenle” ile Claude'dan haritayı kurmasını iste.
-            </Text>
-          )}
-          {v.query.trim() !== '' ? (
-            hits.length === 0 ? (
-              <Text dimColor size="footnote">
-                Aramayla eşleşen bir şey yok.
-              </Text>
-            ) : (
-              <Box flexDirection="column" gap="xs">
-                {hits.map(n => (
-                  <Box key={`node:${n.id}`} flexDirection="column">
-                    {nodeBody(n, true)}
-                  </Box>
-                ))}
-              </Box>
-            )
-          ) : (
-            <Box flexDirection="column" gap="xs">
-              {childrenOf(all, null).map(n => branchOf(n, 0, new Set()))}
-            </Box>
-          )}
-        </Box>
-      )
-    }
-
-    const branchesTab = () => {
-      const closed = all.filter(one => one.branch === 'done').length
-
-      return (
-        <Box flexDirection="column" gap="sm">
-          <Text size="footnote" dimColor>
-            Ayrılıp sonra dönmek istediğin konular. “Geri dön”, kaldığın yeri Claude'a hatırlatan bir mesajı yazı
-            kutusuna hazırlar.
-          </Text>
-          {openBranches.length === 0 && (
-            <Text size="footnote" dimColor>
-              Açık dal yok. Bir cevaba sağ tıklayıp “⑂ Dal olarak kaydet”i seç, /dal yaz ya da haritada bir düğümde
-              “⑂ Dal aç”a bas.
-            </Text>
-          )}
-          {openBranches.map(n => (
-            <Box
-              key={`branch:${n.id}`}
-              flexDirection="column"
-              gap="xs"
-              paddingX="xs"
-              paddingY="xs"
-              hover={{ backgroundColor: ROW_HOVER }}
-            >
-              <Box gap="xs" alignItems="flex-start">
-                <Text color={ACCENT}>⑂</Text>
-                <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-                  <Text weight="semibold" maxLines={2}>
-                    {n.title}
-                  </Text>
-                  <Text size="caption" dimColor maxLines={1}>
-                    {[pathOf(all, n.id), n.branchAt ? `açıldı ${dateOf(n.branchAt)}` : ''].filter(Boolean).join(' · ')}
-                  </Text>
-                </Box>
-              </Box>
-              {(n.question || n.text) && (
-                <Text size="footnote" dimColor maxLines={2}>
-                  {previewOf(n.question || n.text)}
-                </Text>
-              )}
-              <Box gap="sm" flexWrap="wrap">
-                <Button key={`resume:${n.id}`} variant="primary" label="↩ Geri dön" onPress={() => resumeBranch($, n)} />
-                {action(`show:${n.id}`, 'Haritada göster', () => focusNode($, n.id))}
-                {action(`done:${n.id}`, '✓ Tamamlandı', () => setBranch($, n.id, 'done'))}
-              </Box>
-            </Box>
-          ))}
-          {closed > 0 && (
-            <Text size="caption" dimColor>
-              {closed} dal tamamlandı.
-            </Text>
-          )}
-        </Box>
-      )
-    }
-
-    const tocTab = async () => {
-      const questions = await questionsOf($)
-      const savedKeys = new Map(all.filter(one => one.text).map(one => [textKey(one.text), one]))
-
-      return (
-        <Box flexDirection="column" gap="xs">
-          <Text size="footnote" dimColor>
-            Bu sohbette sorduğun sorular. ☆ cevabıyla birlikte haritaya ekler, ⑂ açık dal olarak ekler.
-          </Text>
-          {questions.length === 0 && (
-            <Text size="footnote" dimColor>
-              Bu sohbette henüz soru yok.
-            </Text>
-          )}
-          {questions.map(q => {
-            const saved = q.answer ? savedKeys.get(textKey(q.answer)) : undefined
-            const isOpen = v.tocOpen === q.number
-
-            return (
-              <Box
-                key={`q:${q.number}`}
-                flexDirection="column"
-                gap="xs"
-                paddingX="xs"
-                paddingY="xs"
-                hover={{ backgroundColor: ROW_HOVER }}
-              >
-                <Box justifyContent="space-between" alignItems="flex-start" gap="sm">
-                  <Box gap="xs" flexGrow={1} flexShrink={1} minWidth={0}>
-                    <Text dimColor>{q.number}.</Text>
-                    <Button
-                      key={`q-open:${q.number}`}
-                      plain
-                      label={titleOf(q.question)}
-                      onPress={() => setView($, x => ({ ...x, tocOpen: isOpen ? null : q.number }))}
-                    >
-                      <Text maxLines={isOpen ? undefined : 2}>{clean(q.question)}</Text>
-                    </Button>
-                  </Box>
-                  <Box gap="xs" flexShrink={0}>
-                    {saved !== undefined ? (
-                      <Button key={`q-show:${q.number}`} plain label="★" onPress={() => focusNode($, saved.id)} />
-                    ) : (
-                      q.answer && (
-                        <Button
-                          key={`q-save:${q.number}`}
-                          plain
-                          dimColor
-                          label="☆"
-                          onPress={() =>
-                            saveAnswer($, { text: q.answer, question: q.question, requestId: null }).then(s =>
-                              $.ui.toast(savedText(s, false)),
-                            )
-                          }
-                        />
-                      )
-                    )}
-                    {q.answer && saved?.branch !== 'open' && (
-                      <Button
-                        key={`q-branch:${q.number}`}
-                        plain
-                        dimColor
-                        label="⑂"
-                        onPress={() =>
-                          saveAnswer($, { text: q.answer, question: q.question, requestId: null, isBranch: true }).then(
-                            s => $.ui.toast(savedText(s, true)),
-                          )
-                        }
-                      />
-                    )}
-                  </Box>
-                </Box>
-                {isOpen &&
-                  (q.answer ? (
-                    <Markdown key={`q-md:${q.number}`} text={q.answer} />
-                  ) : (
-                    <Text size="footnote" dimColor>
-                      Henüz cevap yok.
-                    </Text>
-                  ))}
-              </Box>
-            )
-          })}
-        </Box>
       )
     }
 
     return (
       <Box flexDirection="column" gap="md" paddingX="sm" paddingY="sm">
         <Box justifyContent="space-between" alignItems="center">
-          <Box flexDirection="column">
-            <Text size="heading" weight="semibold">
-              Chat Manager
-            </Text>
-            <Text size="caption" dimColor>
-              {all.length} düğüm · {all.reduce((sum, one) => sum + one.links.length, 0)} ilişki ·{' '}
-              {openBranches.length} açık dal
-            </Text>
-          </Box>
+          <Text size="heading" weight="semibold">
+            Chat Manager
+          </Text>
           <Box gap="sm" alignItems="center">
             {v.isThinking ? (
               <Text size="footnote" color={ACCENT}>
@@ -1210,19 +1231,19 @@ export const register: Register = on => {
             ) : (
               <Button key="organize" plain label="✨ Düzenle" onPress={() => organize($)} />
             )}
-            {hasUndo && !v.isThinking && action('undo', 'Geri al', () => undoOrganize($))}
-            {action('export', 'Dışa aktar', () => exportMarkdown($))}
-            <Button key="close" plain dimColor label="✕" onPress={() => closePane($)} />
+            {hasUndo && !v.isThinking && quiet('undo', 'Geri al', () => undoOrganize($))}
+            {quiet('export', 'Dışa aktar', () => exportMarkdown($))}
+            {quiet('close', '✕', () => closePane($))}
           </Box>
         </Box>
 
-        <Box gap="md" alignItems="center">
-          {tabButton('map', 'Harita', all.length)}
-          {tabButton('branches', '⑂ Dallar', openBranches.length)}
+        <Box gap="lg" alignItems="center">
+          {tabButton('map', 'Harita')}
+          {tabButton('branches', 'Sonra dön', later.length)}
           {tabButton('toc', 'İçindekiler')}
         </Box>
 
-        {v.tab === 'map' ? mapTab() : v.tab === 'branches' ? branchesTab() : await tocTab()}
+        {v.tab === 'map' ? mapTab() : v.tab === 'branches' ? laterTab() : await tocTab()}
       </Box>
     )
   })
